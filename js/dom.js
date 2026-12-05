@@ -32,6 +32,20 @@ function append(el, children) {
   }
 }
 
+const SVGNS = 'http://www.w3.org/2000/svg';
+
+/** SVG ikonica iz icons.svg (dekorativna; tekst ili aria-label nosi značenje). */
+export function icon(name, cls = '') {
+  const svg = document.createElementNS(SVGNS, 'svg');
+  svg.setAttribute('class', cls ? `i ${cls}` : 'i');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const use = document.createElementNS(SVGNS, 'use');
+  use.setAttribute('href', `./icons.svg#i-${name}`);
+  svg.appendChild(use);
+  return svg;
+}
+
 export function clear(el) {
   while (el.firstChild) el.removeChild(el.firstChild);
   return el;
@@ -56,7 +70,7 @@ export function render(el, ...children) {
   return el;
 }
 
-/** Kratka poruka na dnu ekrana (snackbar). Vraća funkciju za zatvaranje. */
+/** Kratka poruka na dnu ekrana (snackbar). Najviše dve odjednom. Vraća funkciju za zatvaranje. */
 export function snackbar(text, { action, onAction, timeout = 4000, tone = '' } = {}) {
   let host = document.getElementById('snackbar-host');
   if (!host) {
@@ -70,11 +84,13 @@ export function snackbar(text, { action, onAction, timeout = 4000, tone = '' } =
     clearTimeout(timer);
     if (bar.parentNode) bar.parentNode.removeChild(bar);
   };
-  const bar = h('div', { class: `snackbar ${tone}` }, h('span', { class: 'snackbar-text' }, text));
+  const bar = h('div', { class: `snackbar ${tone}` },
+    tone === 'tone-err' ? icon('alert', 'snackbar-icon') : null,
+    h('span', { class: 'snackbar-text' }, text));
   if (action) {
     bar.appendChild(
       h('button', {
-        class: 'btn btn-small btn-ghost snackbar-action',
+        class: 'snackbar-action',
         type: 'button',
         onclick: () => {
           close();
@@ -83,6 +99,7 @@ export function snackbar(text, { action, onAction, timeout = 4000, tone = '' } =
       }, action),
     );
   }
+  while (host.children.length >= 2) host.removeChild(host.firstChild);
   host.appendChild(bar);
   const timer = setTimeout(close, timeout);
   return close;
@@ -103,7 +120,7 @@ export function confirmBox(title, text, okLabel = 'Da', cancelLabel = 'Otkaži')
     };
     const okBtn = h('button', { class: 'btn btn-danger', type: 'button', onclick: () => finish(true) }, okLabel);
     const overlay = h('div', { class: 'modal-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'modal-title' },
-      h('div', { class: 'modal card' },
+      h('div', { class: 'modal' },
         h('h2', { id: 'modal-title' }, title),
         text ? h('p', null, text) : null,
         h('div', { class: 'modal-actions' },
