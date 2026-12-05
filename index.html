@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="sr-Latn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d0e12">
+  <meta name="description" content="QR lista želja za DJ nastupe: gosti skeniraju QR kod na stolu, predlažu pesme i glasaju. DJ vidi listu poređanu po prioritetu.">
+  <title>DJ Želje — QR lista želja za DJ nastupe</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./css/style.css">
+  <script type="module" src="./js/ui-home.js"></script>
+</head>
+<body class="page-home">
+  <main id="app" class="wrap">
+    <section class="hero">
+      <div style="font-size:3rem" aria-hidden="true">🎧</div>
+      <h1>DJ Želje</h1>
+      <p class="lead">Gosti skeniraju QR kod na stolu, predlože pesmu i glasaju za tuđe predloge. Ti vidiš listu želja poređanu po prioritetu — i dalje puštaš muziku iz svog programa.</p>
+      <div class="row">
+        <a class="btn btn-play btn-big" href="./dj.html">Ja sam DJ</a>
+        <a class="btn btn-boost btn-big" href="./dj.html?demo=1" id="demo-btn">▶ Pogledaj demo</a>
+      </div>
+      <p class="hint">Demo otvara DJ panel sa simuliranim gostima i TV ekran u drugom tabu. Radi na jednom laptopu.</p>
+    </section>
+
+    <div class="grid-2" style="margin-top:20px">
+      <section class="card">
+        <h2>📱 Za goste</h2>
+        <ol class="steps">
+          <li>Skeniraju QR kod na stolu — ništa ne instaliraju.</li>
+          <li>Pretraže pesmu i predlože je.</li>
+          <li>Glasaju 👍 za tuđe predloge. Najtraženije ide na vrh.</li>
+        </ol>
+      </section>
+      <section class="card">
+        <h2>🎛 Za DJ-a</h2>
+        <ol class="steps">
+          <li>Otvoriš DJ panel na tabletu, laptopu ili telefonu.</li>
+          <li>Upišeš ime nastupa i klikneš „Počni nastup”.</li>
+          <li>Pustiš pesmu u VirtualDJ-u, Rekordbox-u ili Serato-u i klikneš <strong>Pušteno</strong> ili <strong>Odbij</strong>.</li>
+        </ol>
+      </section>
+      <section class="card">
+        <h2>⚡ Super Boost</h2>
+        <p>Konobar naplati boost i gostu da jednokratni kod sa štampanog spiska. Gost unese kod i njegova pesma skače na vrh, uz posvetu koju DJ odobri za TV. Aplikacija ne obrađuje nikakvo plaćanje.</p>
+      </section>
+      <section class="card">
+        <h2>📺 TV i štampa</h2>
+        <p>TV ekran za lokal prikazuje šta svira, sledećih 5 pesama, tabelu stolova i odobrene posvete. Kartice sa QR kodovima za stolove štampaš iz DJ panela.</p>
+      </section>
+    </div>
+
+    <p class="hint center" style="margin-top:24px">Aplikacija radi samo dok DJ nastupa. Sve podatke čuva DJ-ev pregledač — nema naloga, baze ni praćenja.</p>
+  </main>
+</body>
+</html>

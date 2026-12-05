@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="sr-Latn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d0e12">
+  <meta name="robots" content="noindex">
+  <title>DJ panel · DJ Želje</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./css/style.css">
+  <script type="module" src="./js/ui-dj.js"></script>
+</head>
+<body class="page-dj">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name" id="top-name">DJ Želje</span>
+      <span class="brand-sub" id="top-sub">DJ panel</span>
+    </div>
+    <span class="pill st-idle" id="status-pill" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="status-text">Učitavanje…</span></span>
+  </header>
+
+  <main id="app" class="wrap wrap-wide">
+    <noscript><div class="banner banner-err">Za rad aplikacije uključi JavaScript.</div></noscript>
+    <div class="banner banner-err" id="nomodule-msg" hidden>Ovaj pregledač je previše star. Koristi noviji Chrome ili Safari (iOS 15+).</div>
+
+    <div class="banner banner-warn" id="storage-warning" hidden>
+      ⚠️ Pregledač ne dozvoljava čuvanje podataka (pun ili blokiran localStorage, npr. privatni režim).
+      Aplikacija radi, ali će se lista i kodovi izgubiti ako osvežiš ili zatvoriš stranicu.
+    </div>
+
+    <section class="card" id="blocked" hidden>
+      <h1>DJ panel je već otvoren u drugom tabu</h1>
+      <p class="muted">Koristi tab koji je već otvoren. Ako si ga zatvorio, klikni dugme ispod.</p>
+      <button class="btn btn-primary" type="button" id="blocked-retry">Pokušaj ponovo</button>
+    </section>
+
+    <section class="card" id="demo-banner" hidden>
+      <div class="eyebrow">Demo režim</div>
+      <p><strong id="demo-count">Simulirani gosti</strong> sa različitih stolova predlažu pesme, glasaju i povremeno bace Super Boost. Ti klikćeš <strong>Pušteno</strong> i <strong>Odbij</strong>, kao pravi DJ.</p>
+      <div class="row">
+        <a class="btn btn-primary" id="demo-tv" href="./tv.html?demo=1" target="_blank" rel="noopener">📺 Otvori TV ekran</a>
+        <button class="btn btn-ghost" type="button" id="demo-toggle">⏸ Zaustavi simulaciju</button>
+      </div>
+      <p class="hint" id="demo-phone">Kad se demo poveže na internet, ovde će se pojaviti QR kod da probaš i sa pravim telefonom.</p>
+    </section>
+
+    <section class="card" id="setup" hidden>
+      <h1>Pokreni nastup</h1>
+      <form id="setup-form" class="stack" autocomplete="off">
+        <div class="field">
+          <label for="setup-name">Ime nastupa ili lokala</label>
+          <input type="text" id="setup-name" maxlength="80" placeholder="npr. Pab Sidro – DJ Marko" required>
+          <p class="hint">Ime ulazi u link i QR kodove. Ako ga kasnije promeniš, stari odštampani QR kodovi neće raditi.</p>
+        </div>
+        <button class="btn btn-play btn-big btn-block" type="submit">▶ Počni nastup</button>
+      </form>
+      <details class="plain" id="archive-box" hidden>
+        <summary>Prethodni nastupi</summary>
+        <ul class="list" id="archive-list"></ul>
+      </details>
+    </section>
+
+    <div id="live" hidden>
+      <div class="banner banner-warn" id="wake-warning">
+        📱 Drži ovaj ekran otvoren i telefon na punjaču. Preporuka: tablet ili laptop.
+        <span id="wake-status" class="small"></span>
+      </div>
+      <div class="banner banner-err" id="net-problem" hidden>
+        <span id="net-problem-text"></span>
+        <button class="btn btn-small btn-ghost" type="button" id="net-retry" hidden>Pokušaj ponovo</button>
+      </div>
+
+      <div class="dj-grid">
+        <div class="stack">
+          <section class="card now-card" aria-labelledby="now-h">
+            <div class="eyebrow" id="now-h">Sada svira</div>
+            <div id="now-playing"></div>
+          </section>
+
+          <section class="card" aria-labelledby="queue-h">
+            <div class="card-title">
+              <h2 id="queue-h">Lista želja <span class="muted" id="queue-count"></span></h2>
+              <span class="badge" id="paused-badge" hidden>⏸ Predlozi pauzirani</span>
+            </div>
+            <ol class="list" id="queue"></ol>
+          </section>
+        </div>
+
+        <aside class="stack">
+          <section class="card" aria-labelledby="share-h">
+            <h2 id="share-h">Za goste</h2>
+            <div class="qr-box">
+              <div id="guest-qr"></div>
+              <div class="stack" style="flex:1 1 180px;min-width:0">
+                <p class="link-text" id="guest-link"></p>
+                <div class="row">
+                  <button class="btn btn-small btn-ghost" type="button" id="copy-guest">Kopiraj link</button>
+                  <a class="btn btn-small btn-ghost" id="open-tv" href="#" target="_blank" rel="noopener">📺 TV ekran</a>
+                  <a class="btn btn-small btn-ghost" id="open-qr" href="#" target="_blank" rel="noopener">🖨 QR za stolove</a>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="ctl-h">
+            <h2 id="ctl-h">Kontrole</h2>
+            <button class="btn btn-block btn-ghost" type="button" id="pause-btn">⏸ Pauziraj predloge</button>
+            <div class="field" style="margin-top:12px">
+              <label for="max-per-hour">Predloga po telefonu na sat</label>
+              <select id="max-per-hour"></select>
+            </div>
+            <div class="field">
+              <label for="cooldown">Ista pesma ponovo posle: <span id="cooldown-out"></span></label>
+              <input type="range" id="cooldown" min="30" max="120" step="5">
+            </div>
+            <div class="field">
+              <label for="ban-input">Zabrani izvođača do kraja večeri</label>
+              <form class="row" id="ban-form" autocomplete="off">
+                <input type="text" id="ban-input" maxlength="100" placeholder="Ime izvođača" style="flex:1 1 160px">
+                <button class="btn btn-small btn-ghost" type="submit">Zabrani</button>
+              </form>
+              <ul class="list ban-list" id="ban-list"></ul>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="codes-h">
+            <h2 id="codes-h">⚡ Super Boost kodovi</h2>
+            <p class="muted small">Konobar naplati boost, ukuca ga na fiskalni račun i gostu da jedan kod. Aplikacija ne obrađuje plaćanje, samo proverava kodove.</p>
+            <p id="codes-stats"></p>
+            <div class="row">
+              <button class="btn btn-boost" type="button" id="gen-codes">Generiši 20 kodova</button>
+              <a class="btn btn-ghost" id="print-codes" href="./kodovi.html" target="_blank" rel="noopener">🖨 Štampaj kodove</a>
+            </div>
+            <details class="plain" id="codes-details">
+              <summary>Svi kodovi</summary>
+              <div class="code-list" id="codes-list"></div>
+              <button class="btn btn-small btn-reject" type="button" id="clear-codes" style="margin-top:10px">Obriši sve kodove</button>
+            </details>
+          </section>
+
+          <section class="card" aria-labelledby="stats-h">
+            <h2 id="stats-h">Statistika večeri</h2>
+            <div class="stats" id="stats"></div>
+          </section>
+
+          <section class="card">
+            <details class="plain">
+              <summary>Istorija puštenih pesama</summary>
+              <ol class="list" id="history"></ol>
+            </details>
+          </section>
+
+          <button class="btn btn-reject btn-block btn-big" type="button" id="end-btn">■ Kraj nastupa</button>
+        </aside>
+      </div>
+    </div>
+  </main>
+  <script nomodule>document.getElementById('nomodule-msg').hidden = false;</script>
+</body>
+</html>

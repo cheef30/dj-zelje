@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="sr-Latn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>QR kodovi za stolove · DJ Želje</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./css/style.css">
+  <style id="page-size">@page { size: A4; margin: 10mm; }</style>
+  <script type="module" src="./js/ui-qr.js"></script>
+</head>
+<body class="page-print">
+  <main id="app" class="wrap wrap-wide">
+    <section class="card no-print">
+      <h1>QR kodovi za stolove</h1>
+      <p class="muted">Svaka kartica vodi gosta direktno na tvoj nastup, sa brojem stola. Kartice važe i za sledeće nastupe, dok ne promeniš ime nastupa.</p>
+      <form id="qr-form" class="row" autocomplete="off" style="align-items:flex-end">
+        <div style="flex:1 1 120px">
+          <label for="from">Od stola</label>
+          <input type="number" id="from" min="1" max="50" value="1" inputmode="numeric">
+        </div>
+        <div style="flex:1 1 120px">
+          <label for="to">Do stola</label>
+          <input type="number" id="to" min="1" max="50" value="20" inputmode="numeric">
+        </div>
+        <div style="flex:2 1 200px">
+          <label for="fmt">Format</label>
+          <select id="fmt">
+            <option value="a4">4 kartice na A4 strani</option>
+            <option value="a6">A6 (jedna kartica po strani)</option>
+          </select>
+        </div>
+        <button class="btn btn-primary" type="submit">Napravi kartice</button>
+        <button class="btn btn-ghost" type="button" id="print-btn">🖨 Štampaj</button>
+      </form>
+      <p class="hint" id="qr-info"></p>
+    </section>
+    <div class="banner banner-err no-print" id="qr-error" hidden></div>
+    <div class="print-sheet fmt-a4" id="sheet"></div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="sr-Latn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d0e12">
+  <meta name="robots" content="noindex">
+  <title>Predloži pesmu · DJ Želje</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="stylesheet" href="./css/style.css">
+  <script type="module" src="./js/ui-guest.js"></script>
+</head>
+<body class="page-guest">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name" id="venue">DJ Želje</span>
+      <span class="brand-sub" id="table-label">Predloži pesmu</span>
+    </div>
+    <span class="pill st-warn" id="status-pill" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="status-text">Povezivanje…</span></span>
+  </header>
+
+  <main id="app" class="wrap">
+    <noscript><div class="banner banner-err">Za rad aplikacije uključi JavaScript.</div></noscript>
+    <div class="banner banner-err" id="nomodule-msg" hidden>Ovaj pregledač je previše star. Ažuriraj telefon ili otvori link u Chrome-u ili Safari-ju.</div>
+
+    <section class="card notice" id="notice" hidden aria-live="polite">
+      <div class="notice-icon" id="notice-icon" aria-hidden="true">🎧</div>
+      <h1 id="notice-title"></h1>
+      <p class="muted" id="notice-text"></p>
+    </section>
+
+    <div class="banner banner-warn" id="conn-banner" hidden role="status"></div>
+
+    <div id="main" hidden>
+      <section class="card now-card" aria-labelledby="now-h">
+        <div class="eyebrow" id="now-h">Sada svira</div>
+        <div id="now-playing"></div>
+      </section>
+
+      <section class="card" aria-labelledby="search-h">
+        <h2 id="search-h">Predloži pesmu</h2>
+        <div class="banner banner-info" id="paused-banner" hidden>⏸ DJ je trenutno pauzirao predloge. Glasanje i dalje radi 👍</div>
+        <label for="search" class="visually-hidden">Pretraži pesmu ili izvođača</label>
+        <input type="search" id="search" placeholder="Pretraži pesmu ili izvođača…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" maxlength="100">
+        <div class="search-state" id="search-state" aria-live="polite"></div>
+        <ul class="list results" id="results"></ul>
+        <details class="manual" id="manual">
+          <summary>Ne nalaziš pesmu? Upiši ručno</summary>
+          <form id="manual-form" class="stack" autocomplete="off">
+            <div class="field">
+              <label for="manual-artist">Izvođač</label>
+              <input type="text" id="manual-artist" maxlength="100" required>
+            </div>
+            <div class="field">
+              <label for="manual-title">Naziv pesme</label>
+              <input type="text" id="manual-title" maxlength="100" required>
+            </div>
+            <div class="row">
+              <button class="btn btn-primary" type="submit" id="manual-send">Predloži</button>
+              <button class="btn btn-boost" type="button" id="manual-boost">⚡ Super Boost</button>
+            </div>
+          </form>
+        </details>
+        <p class="hint" id="limit-info"></p>
+      </section>
+
+      <section class="card" aria-labelledby="queue-h">
+        <div class="card-title">
+          <h2 id="queue-h">Lista želja</h2>
+          <span class="muted small" id="queue-count"></span>
+        </div>
+        <ol class="list" id="queue"></ol>
+      </section>
+
+      <section class="card boost-cta" aria-labelledby="boost-h">
+        <h2 id="boost-h">⚡ Super Boost</h2>
+        <p>Kupi kod za šankom, pa pritisni <strong>⚡</strong> pored pesme. Pesma skače na vrh liste, a DJ može da pusti tvoju posvetu na TV-u.</p>
+      </section>
+
+      <section class="card" aria-labelledby="tables-h">
+        <h2 id="tables-h">🏆 Takmičenje stolova</h2>
+        <p class="muted small">Svaki glas za puštenu pesmu donosi bod tvom stolu. Predlagač dobija +2.</p>
+        <ol class="list leader" id="leader"></ol>
+        <div class="field" style="margin-top:12px" id="table-field">
+          <label for="table-select">Tvoj sto</label>
+          <select id="table-select"></select>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div class="modal-overlay" id="boost-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="boost-sheet-h">
+    <form class="modal card" id="boost-form" autocomplete="off">
+      <h2 id="boost-sheet-h">⚡ Super Boost</h2>
+      <p class="song-title" id="boost-song"></p>
+      <div class="field">
+        <label for="boost-code">Kod sa šanka</label>
+        <input type="text" id="boost-code" maxlength="12" placeholder="npr. K7M-4XR" autocapitalize="characters" autocorrect="off" spellcheck="false" inputmode="text" required>
+      </div>
+      <fieldset class="field" style="border:0;padding:0;margin:12px 0 0">
+        <legend style="font-weight:600;margin-bottom:6px">Posveta</legend>
+        <div class="ded-options" id="ded-options"></div>
+      </fieldset>
+      <p id="boost-msg" class="msg-err" role="alert"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" type="button" id="boost-cancel">Otkaži</button>
+        <button class="btn btn-boost" type="submit" id="boost-send">⚡ Pokreni Super Boost</button>
+      </div>
+    </form>
+  </div>
+  <script nomodule>document.getElementById('nomodule-msg').hidden = false;</script>
+</body>
+</html>
