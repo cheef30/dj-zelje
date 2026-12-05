@@ -205,10 +205,10 @@ describe('ograničenja', () => {
     assert.equal(s.queue.length, 1);
     const x = L.proposeSong(s, g('guestdddd'), song('Turbo Bend feat. Neko', 'Pesma 9'), T0);
     assert.equal(x.ok, false);
-    assert.equal(x.msg, 'DJ je isključio ovu pesmu');
+    assert.equal(x.msg, 'DJ je isključio ovu pesmu.');
     const banned = L.banSongItem(s, s.queue[0].id);
     assert.equal(banned.title, 'Pesma 3');
-    assert.equal(L.proposeSong(s, g('guesteeee'), song('drugi', 'PESMA 3'), T0).msg, 'DJ je isključio ovu pesmu');
+    assert.equal(L.proposeSong(s, g('guesteeee'), song('drugi', 'PESMA 3'), T0).msg, 'DJ je isključio ovu pesmu.');
     assert.ok(L.unban(s, 0));
     assert.ok(L.proposeSong(s, g('guestffff'), song('Turbo Bend', 'Pesma 9'), T0).ok);
   });
@@ -218,7 +218,7 @@ describe('ograničenja', () => {
     for (let i = 0; i < 40; i++) assert.ok(L.proposeSong(s, g(`guest${String(i).padStart(4, '0')}`), song('A', `Pesma ${i}`), T0).ok);
     const r = L.proposeSong(s, g('guestnew1'), song('B', 'Nova'), T0);
     assert.equal(r.ok, false);
-    assert.equal(r.msg, 'Lista je puna, glasaj za postojeće');
+    assert.equal(r.msg, 'Lista je puna. Glasaj za pesme koje su već na njoj.');
     // Glas i predlog postojeće i dalje rade.
     assert.equal(L.proposeSong(s, g('guestnew1'), song('A', 'Pesma 3'), T0).msg, L.MSG.alreadyQueuedVote);
   });
@@ -306,7 +306,7 @@ describe('boost kodovi', () => {
     // Drugi put isti kod.
     const r2 = L.boost(s, store, g('guestbbbb'), { code, id: s.queue[0].id, ded: 'none' }, T0 + 2000);
     assert.equal(r2.ok, false);
-    assert.equal(r2.msg, 'Kod je već iskorišćen');
+    assert.equal(r2.msg, 'Kod je već iskorišćen.');
     assert.deepEqual(L.codeStats(store), { total: 1, used: 1, unused: 0 });
   });
 
@@ -381,7 +381,7 @@ describe('posvete', () => {
     assert.ok(L.approveDedication(s, r.item.id, T0 + 1000));
     const pub = L.publicState(s, T0 + 1000);
     assert.equal(pub.ded.length, 1);
-    assert.equal(pub.ded[0].h, '⚡ Sto 5 je bacio Super Boost!');
+    assert.equal(pub.ded[0].h, 'Sto 5 je bacio Super Boost!');
     assert.equal(pub.ded[0].x, 'Za najlepšu u lokalu 😍');
     assert.equal(pub.q[0].d, 'Za najlepšu u lokalu 😍');
     assert.equal(L.approveDedication(s, r.item.id, T0), false);
