@@ -13,7 +13,7 @@ Ovo je MVP za pilot i demonstraciju: nema servera ni baze, sve radi kao statiča
 
 - **Gosti** (telefon): pretraga pesama (Deezer), predlog, glas 👍 (može da se povuče), ručni unos ako pretraga ne nađe pesmu, takmičenje stolova.
 - **Super Boost:** konobar naplati boost, ukuca ga na fiskalni račun i gostu da jednokratni kod. Gost unese kod i pesma skače na vrh, uz posvetu iz gotovih šablona („Za sto 5 🍻”, „Za slavljenika 🎂”…). Posveta ide na TV tek kad je DJ odobri. Aplikacija **ne obrađuje plaćanje**, samo proverava kodove.
-- **DJ panel:** lista po prioritetu (boost → broj glasova → ko je ranije predložio), krupna dugmad **Pušteno ✓** i **Odbij ✕** (sa „Poništi” 5 sekundi), pauza predloga, zabrana izvođača ili pesme do kraja večeri, podešavanje limita, statistika večeri i „sto večeri”.
+- **DJ panel:** lista po prioritetu (boost → broj glasova → ko je ranije predložio), krupna dugmad **Pušteno** i **Odbij** (sa „Poništi” 5 sekundi), pauza predloga, zabrana izvođača ili pesme do kraja večeri, podešavanje limita, statistika večeri i „sto večeri”.
 - **TV ekran:** šta svira, sledećih 5 pesama, tabela stolova, animacija odobrenih posveta i veliki QR kod „Skeniraj i predloži pesmu”.
 - **Štampa:** kartice sa QR kodovima za stolove (A6 ili 4 na A4) i listići sa boost kodovima za šank.
 - **Pravila:** najviše 2 predloga po telefonu na sat (podesivo), ista pesma ne može ponovo 60 minuta posle puštanja (podesivo 30–120), odbijena pesma ne može ponovo te večeri, najviše 40 pesama na listi, filter psovki (latinica, ćirilica, bez kvačica, zamene tipa `0→o`, `@→a`).
@@ -22,18 +22,18 @@ Ovo je MVP za pilot i demonstraciju: nema servera ni baze, sve radi kao statiča
 
 1. Na tabletu ili laptopu (može i telefon, na punjaču) otvori **https://cheef30.github.io/dj-zelje/dj.html**.
 2. Upiši ime nastupa ili lokala (npr. „Pab Sidro – DJ Marko”) i klikni **„Počni nastup”**.
-3. Klikni **„🖨 QR za stolove”**, odštampaj kartice i stavi ih na stolove. Po želji otvori **„📺 TV ekran”** na televizoru u lokalu (dugme „Ceo ekran”).
-4. Kad pustiš pesmu iz svog programa, klikni **Pušteno ✓**. Pesme koje ne želiš skloni sa **Odbij ✕**. Posvete odobri za TV dugmetom **„Odobri za TV”**.
-5. Na kraju večeri klikni **„Kraj nastupa”**. Gosti vide „DJ trenutno ne nastupa”, a lista se arhivira.
+3. U gornjoj traci klikni **„QR kartice”**, odštampaj kartice i stavi ih na stolove. Po želji otvori **„TV ekran”** na televizoru u lokalu (dugme „Ceo ekran”).
+4. Kad pustiš pesmu iz svog programa, klikni **Pušteno**. Pesme koje ne želiš skloni sa **Odbij**. Posvetu pusti na TV dugmetom **„Prikaži na TV-u”**.
+5. Na kraju večeri klikni **„Završi nastup”** (dno desne kolone). Gosti vide „DJ trenutno ne nastupa”, a lista se arhivira.
 
-Drži DJ ekran otvoren i uređaj na punjaču. Panel traži od pregledača da ne gasi ekran (Wake Lock), ali ako se tab ugasi ili ode u pozadinu, gosti ne mogu da šalju predloge dok se ne vrati.
+Drži DJ ekran otvoren i uređaj na punjaču. Panel traži od pregledača da ne gasi ekran (Wake Lock). Ako pregledač to ne dozvoli, u gornjoj traci piše „Ekran može da se ugasi”; tada isključi automatsko zaključavanje ekrana. Ako se tab ugasi ili ode u pozadinu, gosti ne mogu da šalju predloge dok se ne vrati.
 
-Odštampani QR kodovi **važe i sledećih večeri**: adresa nastupa se pravi jednom i pamti u pregledaču. Ako promeniš ime nastupa ili obrišeš podatke pregledača, adresa se menja i treba odštampati nove kartice.
+Odštampani QR kodovi **važe i sledećih večeri**: adresa nastupa se pravi jednom i pamti u pregledaču. Ako promeniš ime nastupa ili obrišeš podatke pregledača, adresa se menja i treba odštampati nove kartice. Panel upozori na to čim počneš da kucaš novo ime.
 
 ## Štampa QR kodova i boost kodova
 
-- **QR kodovi za stolove:** u DJ panelu klikni **„🖨 QR za stolove”**, upiši od kog do kog stola (1–50), izaberi format (**4 kartice na A4** ili **A6, jedna po strani**), klikni **„Napravi kartice”** pa **„Štampaj”**. Svaka kartica vodi gosta direktno na nastup, sa već upisanim brojem stola. Pre štampe skeniraj jednu karticu telefonom da proveriš.
-- **Boost kodovi:** u odeljku **„⚡ Super Boost kodovi”** klikni **„Generiši 20 kodova”**, pa **„🖨 Štampaj kodove”** i iseci listiće za šank. Kod ima 6 znakova bez lako zamenljivih slova (nema 0/O ni 1/I/L), važi samo jednom i ostaje važeći i na sledećim nastupima dok ga ne obrišeš („Obriši sve kodove”). Panel pokazuje koliko je kodova iskorišćeno. Posle 5 pogrešnih pokušaja u 10 minuta gostu se boost privremeno blokira.
+- **QR kodovi za stolove:** u DJ panelu klikni **„QR kartice”**, upiši od kog do kog stola (1–50), izaberi format (**4 kartice na A4** ili **A6, jedna po strani**), klikni **„Napravi”** pa **„Štampaj”**. Svaka kartica vodi gosta direktno na nastup, sa već upisanim brojem stola. Pre štampe skeniraj jednu karticu telefonom da proveriš.
+- **Boost kodovi:** u odeljku **„Boost kodovi”** klikni **„Napravi 20 kodova”**, pa **„Štampaj”** i iseci listiće za šank. Kod ima 6 znakova bez lako zamenljivih slova (nema 0/O ni 1/I/L), važi samo jednom i ostaje važeći i na sledećim nastupima dok ga ne obrišeš („Obriši sve kodove”). Panel pokazuje koliko je kodova još slobodno. Posle 5 pogrešnih pokušaja u 10 minuta gostu se boost privremeno blokira.
 
 ## Poznata ograničenja MVP-a
 
@@ -54,6 +54,7 @@ Odštampani QR kodovi **važe i sledećih večeri**: adresa nastupa se pravi jed
 ## Tehnički pregled
 
 - Čist HTML, CSS i JavaScript (ES moduli), **bez build koraka**. Spoljne biblioteke idu sa jsdelivr CDN-a sa zaključanom verzijom i SRI hešom: `peerjs@1.5.5`, `qrcode-generator@2.0.4`.
+- Font je **Sofia Sans** i **Sofia Sans Extra Condensed** (SIL Open Font License, `fonts/OFL.txt`), preuzet iz `@fontsource-variable/*@5.3.0` i smešten u repo (`fonts/`), bez Google servera. Ikonice su jedan SVG sprite (`icons.svg`).
 - **DJ panel je PeerJS „host”** i jedini izvor istine. Gosti i TV šalju zahteve; host ih proverava (tip, dužina, dozvoljena polja, najviše 10 poruka u 10 s po vezi, limiti po satu hosta) i šalje svima stanje, grupisano najviše jednom u 300 ms. Klijent ništa ne menja lokalno pre potvrde hosta.
 - Nikad se ne koristi `innerHTML`; sve što dolazi od gostiju ili API-ja prikazuje se kao tekst. Gostima i TV-u se nikad ne šalje ID gosta, samo broj stola.
 
@@ -70,6 +71,9 @@ js/net.js       PeerJS omotač (host, klijent, ponovno povezivanje)
 js/host.js      stanje DJ-a, čuvanje, slanje
 js/search.js    Deezer pretraga (JSONP)
 js/ui-*.js      logika pojedinačnih ekrana
+css/style.css   ceo izgled (tokeni boja, tipografija, ekrani, štampa)
+fonts/          Sofia Sans (woff2) i licenca
+icons.svg       SVG ikonice
 tests/          unit testovi i end-to-end test
 ```
 
