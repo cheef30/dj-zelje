@@ -1,0 +1,15 @@
+{
+  "name": "dj-zelje",
+  "version": "1.0.0",
+  "private": true,
+  "description": "QR lista želja za DJ nastupe. Statičan sajt (bez build koraka); package.json služi samo za testove.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "e2e": "node tests/e2e.mjs",
+    "serve": "npx serve -l 8080 ."
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}
