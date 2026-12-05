@@ -15,17 +15,17 @@ function init() {
     .filter((c) => isValidCodeFormat(c) && codes[c] && !codes[c].u)
     .sort((a, b) => (codes[a].c || 0) - (codes[b].c || 0) || (a < b ? -1 : 1));
   if (!store.ok) {
-    $('#codes-info').textContent = 'Pregledač ne dozvoljava čitanje sačuvanih podataka. Kodove prepiši iz DJ panela (odeljak „Svi kodovi”).';
+    $('#codes-info').textContent = 'Pregledač ne daje pristup sačuvanim kodovima. Prepiši ih iz DJ panela (Svi kodovi).';
   } else if (!unused.length) {
-    $('#codes-info').textContent = 'Nema neiskorišćenih kodova. U DJ panelu klikni „Generiši 20 kodova”.';
+    $('#codes-info').textContent = 'Nema slobodnih kodova. Napravi nove u DJ panelu.';
   } else {
-    $('#codes-info').textContent = `${unused.length} neiskorišćenih kodova.`;
+    $('#codes-info').textContent = `${unused.length} slobodnih kodova`;
   }
   render($('#sheet'), unused.map((c) =>
     h('div', { class: 'code-slip' },
-      h('div', { class: 'cs-head' }, '⚡ SUPER BOOST', venue ? ` · ${venue}` : ''),
+      h('div', { class: 'cs-head' }, h('span', null, 'Super Boost'), venue ? h('span', { class: 'cs-venue' }, venue) : null),
       h('div', { class: 'cs-code' }, formatCode(c)),
-      h('div', { class: 'cs-help' }, 'Jednokratni kod. Skeniraj QR kod na stolu, pritisni ⚡ pored pesme i upiši kod.'))));
+      h('div', { class: 'cs-help' }, 'Važi jednom. Pritisni munju pored pesme i upiši kod.'))));
 }
 
 init();

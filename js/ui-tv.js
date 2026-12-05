@@ -1,6 +1,6 @@
 // js/ui-tv.js — TV ekran (tv.html?id=<peerId>, ili tv.html?demo=1 za demo).
 // Read-only: šalje samo pozdrav (hello/ping), ništa drugo.
-import { h, $, show, render, appBase } from './dom.js';
+import { h, $, show, render, appBase, icon } from './dom.js';
 import { ClientNet, DemoTvClient, loadPeer } from './net.js';
 import { NET } from './config.js';
 import { loadQr, qrSvg } from './qr.js';
@@ -27,14 +27,20 @@ function plural(n, one, few, many) {
   return many;
 }
 
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
 function coverEl(md5, label) {
   const url = L.coverUrl(md5, 250);
   if (url) return h('img', { class: 'cover', src: url, alt: '', referrerpolicy: 'no-referrer' });
   return h('span', { class: 'cover', 'aria-hidden': 'true' }, String(label || '♪').trim().charAt(0).toUpperCase() || '♪');
 }
 
-function bigMessage(icon, title, text) {
-  $('#tv-msg-icon').textContent = icon;
+function bigMessage(name, title, text, spinning = false) {
+  const box = $('#tv-msg-icon');
+  render(box, icon(name));
+  box.classList.toggle('is-spinning', spinning);
   $('#tv-msg-title').textContent = title;
   $('#tv-msg-text').textContent = text;
   show($('#tv-msg'), true);
@@ -62,17 +68,18 @@ const PILL = {
 
 function onStatus(s) {
   const [cls, text] = PILL[s] || PILL.connecting;
-  $('#status-pill').className = `pill ${cls}`;
+  $('#status-pill').className = `status ${cls}`;
   $('#status-text').textContent = text;
+  $('#tv-status').classList.toggle('can-hide', s === 'connected');
   if (s === 'not-live') {
     pub = null;
-    bigMessage('🎧', 'DJ trenutno ne nastupa', DEMO ? 'Otvori DJ panel u demo režimu (dugme „Pogledaj demo” na početnoj).' : 'Ekran će se sam uključiti kad krene svirka.');
+    bigMessage('record', 'DJ trenutno ne nastupa', DEMO ? 'Pokreni demo sa početne stranice.' : 'Ekran se sam uključuje kad krene svirka.');
   } else if (s === 'unsupported') {
-    bigMessage('⚠\uFE0F', 'Pregledač nije podržan', 'Otvori TV ekran u Chrome-u, Edge-u ili Safari-ju.');
+    bigMessage('alert', 'Pregledač nije podržan', 'Otvori TV ekran u Chrome-u, Edge-u ili Safari-ju.');
   } else if (!pub) {
-    if (s === 'unreachable') bigMessage('📶', 'Ne mogu da se povežem', 'Proveri internet na ovom uređaju. Pokušavam ponovo…');
-    else if (s === 'server-down') bigMessage('📶', 'Server nije dostupan', 'Pokušavam ponovo automatski…');
-    else bigMessage('⏳', 'Povezivanje…', '');
+    if (s === 'unreachable') bigMessage('wifi-off', 'Ne mogu da se povežem', 'Proveri internet na ovom uređaju. Pokušavam ponovo.');
+    else if (s === 'server-down') bigMessage('wifi-off', 'Server nije dostupan', 'Pokušavam ponovo.');
+    else bigMessage('record', 'Povezivanje…', '', true);
   }
 }
 
@@ -107,8 +114,9 @@ function renderAll(first) {
 
 function renderNow() {
   const np = pub.np;
+  $('#tv-now-box').classList.toggle('is-idle', !np);
   if (!np) {
-    render($('#tv-now'), h('div', { class: 'np-title' }, 'Predloži prvu pesmu! 🎶'));
+    render($('#tv-now'), h('div', { class: 'np-title' }, 'Predloži prvu pesmu'));
     return;
   }
   render($('#tv-now'),
@@ -123,29 +131,30 @@ function renderNext() {
   const ol = $('#tv-next');
   const list = pub.q.slice(0, L.LIMITS.TV_NEXT);
   if (!list.length) {
-    render(ol, h('li', { class: 'empty' }, 'Lista je prazna — skeniraj QR kod i predloži pesmu.'));
+    render(ol, h('li', { class: 'empty' }, 'Lista je prazna. Skeniraj QR kod i predloži pesmu.'));
     return;
   }
   render(ol, list.map((it, i) =>
-    h('li', null,
-      h('span', { class: 'qpos' }, String(i + 1)),
+    h('li', { class: it.b ? 'is-boost' : '' },
+      h('span', { class: 'qpos' }, pad2(i + 1)),
       h('div', { class: 'song-text' },
-        h('div', { class: 'song-title' }, String(it.t), it.b ? ' ' : '', it.b ? h('span', { class: 'badge badge-boost' }, '⚡ BOOST') : null),
+        h('div', { class: 'song-title' }, String(it.t), it.b ? ' ' : '', it.b ? h('span', { class: 'badge badge-boost' }, 'Boost') : null),
         h('div', { class: 'song-artist' }, String(it.a))),
-      h('span', { class: 'tv-votes' }, `👍 ${it.v}`))));
+      h('span', { class: 'tv-votes', 'aria-label': `${it.v} glasova` }, icon('up'), String(it.v)))));
 }
 
 function renderLeader() {
   const ol = $('#tv-leader');
   const rows = Array.isArray(pub.tb) ? pub.tb.slice(0, 8) : [];
   if (!rows.length) {
-    render(ol, h('li', { class: 'muted' }, h('span', null, 'Glasaj za pesme i osvoji bodove za svoj sto!')));
+    render(ol, h('li', { class: 'muted' }, 'Glasaj za pesme i skupljaj bodove za svoj sto.'));
     return;
   }
   render(ol, rows.map(([t, pts], i) =>
     h('li', null,
-      h('span', null, `${i === 0 ? '🏆' : `${i + 1}.`} Sto ${t}`),
-      h('span', null, `${pts} ${plural(pts, 'bod', 'boda', 'bodova')}`))));
+      h('span', { class: 'rank' }, String(i + 1)),
+      h('span', null, `Sto ${t}`),
+      h('span', { class: 'pts' }, `${pts} ${plural(pts, 'bod', 'boda', 'bodova')}`))));
 }
 
 function renderQr() {
@@ -193,9 +202,10 @@ function nextShout() {
   }
   shouting = true;
   render($('#tv-shout-inner'),
-    h('div', { class: 'tv-shout-head' }, String(d.h || '⚡ Super Boost!')),
+    icon('bolt', 'i-fill'),
+    h('div', { class: 'tv-shout-head' }, String(d.h || 'Super Boost!')),
     d.x ? h('div', { class: 'tv-shout-text' }, String(d.x)) : null,
-    h('div', { class: 'tv-shout-song' }, `🎵 ${String(d.a)} — ${String(d.t)}`));
+    h('div', { class: 'tv-shout-song' }, icon('note'), `${String(d.a)} — ${String(d.t)}`));
   show($('#tv-shout'), true);
   setTimeout(nextShout, 7000);
 }
@@ -223,9 +233,22 @@ function setupFullscreen() {
   });
 }
 
+/** Posle 3 s bez pomeranja miša sakrij kursor i status (ako je sve u redu). */
+function setupIdle() {
+  let timer = 0;
+  const wake = () => {
+    document.body.classList.remove('is-idle');
+    clearTimeout(timer);
+    timer = setTimeout(() => document.body.classList.add('is-idle'), 3000);
+  };
+  ['mousemove', 'pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, wake, { passive: true }));
+  wake();
+}
+
 function init() {
   setupFullscreen();
-  bigMessage('⏳', 'Povezivanje…', '');
+  setupIdle();
+  bigMessage('record', 'Povezivanje…', '', true);
   if (DEMO) {
     hostId = '';
     client = new DemoTvClient();
@@ -235,9 +258,9 @@ function init() {
     return;
   }
   if (!L.isValidHostId(hostId)) {
-    $('#status-pill').className = 'pill st-err';
+    $('#status-pill').className = 'status st-err';
     $('#status-text').textContent = 'Neispravan link';
-    bigMessage('🔗', 'Link nije ispravan', 'Otvori TV ekran preko dugmeta „TV ekran” u DJ panelu.');
+    bigMessage('qr', 'Link nije ispravan', 'Otvori TV ekran preko dugmeta „TV ekran” u DJ panelu.');
     return;
   }
   loadPeer().then(

@@ -1,6 +1,6 @@
 // js/ui-guest.js — ekran za gosta (g.html?id=<peerId>&sto=<broj>).
 // Gost samo šalje ZAHTEVE. Ništa se ne menja lokalno pre potvrde DJ-a (hosta).
-import { h, $, show, render, snackbar } from './dom.js';
+import { h, $, show, render, snackbar, icon } from './dom.js';
 import { createStore, randomId } from './storage.js';
 import { ClientNet, loadPeer } from './net.js';
 import { NET } from './config.js';
@@ -12,7 +12,7 @@ const params = new URLSearchParams(location.search);
 const hostId = params.get('id') || '';
 
 const store = createStore({
-  onProblem: () => snackbar('Pregledač ne čuva podatke (privatni režim?). Aplikacija radi, ali ne osvežavaj stranicu.', { timeout: 7000 }),
+  onProblem: () => snackbar('Pregledač ne čuva podatke. Ne osvežavaj stranicu.', { timeout: 7000 }),
 });
 
 function parseTable(v) {
@@ -60,7 +60,11 @@ function connected() {
 }
 
 function toast(res) {
-  snackbar(res.msg || (res.ok ? 'Gotovo ✓' : 'Nije uspelo.'), { tone: res.ok ? '' : 'tone-err', timeout: res.ok ? 3500 : 5000 });
+  snackbar(res.msg || (res.ok ? 'Gotovo.' : 'Nije uspelo.'), { tone: res.ok ? '' : 'tone-err', timeout: res.ok ? 3500 : 5000 });
+}
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
 }
 
 // ---------------------------------------------------------------------------
@@ -97,16 +101,18 @@ function failAllPending(text) {
 }
 
 async function busy(btn, fn) {
-  const old = btn.textContent;
+  const old = Array.from(btn.childNodes);
   btn.disabled = true;
   btn.dataset.pending = '1';
-  btn.textContent = 'šalje se…';
+  btn.setAttribute('aria-busy', 'true');
+  render(btn, 'Šaljem…');
   try {
     return await fn();
   } finally {
     btn.dataset.pending = '';
+    btn.removeAttribute('aria-busy');
     btn.disabled = !connected();
-    btn.textContent = old;
+    render(btn, old);
   }
 }
 
@@ -116,7 +122,7 @@ async function busy(btn, fn) {
 
 const PILL = {
   connecting: ['st-warn', 'Povezivanje…'],
-  connected: ['st-ok', 'Povezan ✓'],
+  connected: ['st-ok', 'Povezan'],
   reconnecting: ['st-warn', 'Veza prekinuta, pokušavam ponovo…'],
   'not-live': ['st-idle', 'DJ ne nastupa'],
   unreachable: ['st-err', 'Nema veze'],
@@ -124,8 +130,10 @@ const PILL = {
   unsupported: ['st-err', 'Nije podržano'],
 };
 
-function setNotice(icon, title, text) {
-  $('#notice-icon').textContent = icon;
+function setNotice(name, title, text, spinning = false) {
+  const box = $('#notice-icon');
+  render(box, icon(name));
+  box.classList.toggle('is-spinning', spinning);
   $('#notice-title').textContent = title;
   $('#notice-text').textContent = text;
   show($('#notice'), true);
@@ -133,7 +141,7 @@ function setNotice(icon, title, text) {
 
 function onStatus(s) {
   const [cls, text] = PILL[s] || PILL.connecting;
-  $('#status-pill').className = `pill ${cls}`;
+  $('#status-pill').className = `status status-compact ${cls}`;
   $('#status-text').textContent = text;
 
   const banner = $('#conn-banner');
@@ -143,26 +151,25 @@ function onStatus(s) {
     pub = null;
     show($('#main'), false);
     closeBoost();
-    setNotice('🎧', 'DJ trenutno ne nastupa', 'Probaj kad krene svirka 🎧');
-    $('#notice-text').appendChild(h('span', { class: 'small', style: 'display:block;margin-top:8px' }, 'Proveravam ponovo automatski na svakih 20 sekundi.'));
+    setNotice('record', 'DJ trenutno ne nastupa', 'Stranica će se sama uključiti kad krene svirka.');
   } else if (s === 'unsupported') {
     show($('#main'), false);
-    setNotice('⚠\uFE0F', 'Pregledač nije podržan', 'Ovaj pregledač ne podržava potrebnu tehnologiju (WebRTC). Otvori link u Chrome-u ili Safari-ju.');
+    setNotice('alert', 'Pregledač nije podržan', 'Otvori link u Chrome-u ili Safari-ju.');
   } else if (s === 'connected') {
     if (everState) show($('#notice'), false);
   } else if (!everState) {
-    if (s === 'unreachable') setNotice('📶', 'Ne mogu da se povežem', 'Ne mogu da se povežem. Probaj preko WiFi-ja lokala ili isključi VPN. Pokušavam ponovo…');
-    else if (s === 'server-down') setNotice('📶', 'Server nije dostupan', 'Server za povezivanje trenutno nije dostupan. Pokušavam ponovo automatski…');
-    else setNotice('⏳', 'Povezivanje…', 'Povezujem se sa DJ-em.');
+    if (s === 'unreachable') setNotice('wifi-off', 'Ne mogu da se povežem', 'Probaj preko WiFi-ja lokala ili isključi VPN.');
+    else if (s === 'server-down') setNotice('wifi-off', 'Server nije dostupan', 'Pokušavam ponovo.');
+    else setNotice('record', 'Povezivanje…', '', true);
   } else {
     if (s === 'reconnecting') bannerText = 'Veza prekinuta, pokušavam ponovo…';
-    else if (s === 'unreachable') bannerText = 'Ne mogu da se povežem. Probaj preko WiFi-ja lokala ili isključi VPN.';
-    else if (s === 'server-down') bannerText = 'Server za povezivanje nije dostupan. Pokušavam ponovo…';
+    else if (s === 'unreachable') bannerText = 'Nema veze. Probaj preko WiFi-ja lokala ili isključi VPN.';
+    else if (s === 'server-down') bannerText = 'Server nije dostupan. Pokušavam ponovo…';
     else if (s === 'connecting') bannerText = 'Povezivanje…';
   }
   banner.textContent = bannerText;
   show(banner, !!bannerText);
-  if (s !== 'connected') failAllPending('Veza je prekinuta. Probaj ponovo kad se poveže.');
+  if (s !== 'connected') failAllPending('Veza je prekinuta. Probaj ponovo za koji trenutak.');
   if (pub) renderAll();
 }
 
@@ -200,7 +207,7 @@ function renderAll() {
   const name = typeof pub.name === 'string' && pub.name ? pub.name : 'DJ Želje';
   $('#venue').textContent = name;
   document.title = `${name} · Predloži pesmu`;
-  $('#table-label').textContent = table ? `Sto ${table}` : 'Bez stola';
+  $('#table-label').textContent = table ? `Sto ${table}` : '';
   show($('#paused-banner'), !!pub.p);
   renderNow();
   renderQueue();
@@ -214,24 +221,25 @@ function renderAll() {
 
 function renderNow() {
   const np = pub.np;
+  $('#now-box').classList.toggle('is-idle', !np);
   if (!np) {
-    render($('#now-playing'), h('p', { class: 'muted' }, 'Još ništa ne svira. Predloži prvu pesmu!'));
+    render($('#now-playing'), h('p', { class: 'now-empty' }, 'Još ništa. Predloži prvu pesmu.'));
     return;
   }
   render($('#now-playing'),
     h('div', { class: 'song' },
       coverEl(np.c, np.a),
       h('div', { class: 'song-text' },
-        h('div', { class: 'song-title' }, String(np.t)),
+        h('div', { class: 'now-title' }, String(np.t)),
         h('div', { class: 'song-artist' }, String(np.a)))));
 }
 
 function renderQueue() {
   const ol = $('#queue');
   const votes = me && Array.isArray(me.votes) ? me.votes : [];
-  $('#queue-count').textContent = `${pub.n || 0}/${(pub.lim && pub.lim.max) || L.LIMITS.MAX_QUEUE}`;
+  $('#queue-count').textContent = `${pub.n || 0} / ${(pub.lim && pub.lim.max) || L.LIMITS.MAX_QUEUE}`;
   if (!pub.q.length) {
-    render(ol, h('li', { class: 'empty' }, 'Lista je prazna. Predloži prvu pesmu!'));
+    render(ol, h('li', { class: 'empty' }, icon('record'), 'Lista je prazna. Budi prvi.'));
     return;
   }
   render(ol, pub.q.map((it, idx) => {
@@ -244,18 +252,17 @@ function renderQueue() {
       'aria-label': `${mine ? 'Povuci glas' : 'Glasaj'} za ${it.t} (${it.v} glasova)`,
       dataset: { action: 'vote', id: it.i, on: mine ? '0' : '1', pending: isPending ? '1' : '' },
       disabled: isPending,
-    }, h('span', { 'aria-hidden': 'true' }, isPending ? '…' : '👍'), h('span', { class: 'vote-count' }, String(it.v)));
+    }, icon('up'), h('span', { class: 'vote-count' }, String(it.v)));
     const boostBtn = it.b ? null : h('button', {
-      class: 'btn btn-small btn-boost',
+      class: 'btn btn-bolt',
       type: 'button',
       'aria-label': `Super Boost za ${it.t}`,
       dataset: { action: 'boost', id: it.i },
-    }, '⚡');
+    }, icon('bolt'));
     return h('li', { class: `qrow${it.b ? ' is-boost' : ''}` },
-      h('span', { class: 'qpos' }, String(idx + 1)),
-      coverEl(it.c, it.a),
+      h('span', { class: 'qpos' }, pad2(idx + 1)),
       h('div', { class: 'song-text' },
-        h('div', { class: 'song-title' }, String(it.t), it.b ? ' ' : '', it.b ? h('span', { class: 'badge badge-boost' }, '⚡ BOOST') : null),
+        h('div', { class: 'song-title' }, String(it.t), it.b ? ' ' : '', it.b ? h('span', { class: 'badge badge-boost' }, 'Boost') : null),
         h('div', { class: 'song-artist' }, String(it.a)),
         it.d ? h('div', { class: 'ded-line' }, String(it.d)) : null),
       h('div', { class: 'qrow-actions' }, boostBtn, voteBtn));
@@ -266,19 +273,25 @@ function renderLeader() {
   const ol = $('#leader');
   const rows = Array.isArray(pub.tb) ? pub.tb : [];
   if (!rows.length) {
-    render(ol, h('li', { class: 'empty' }, 'Još niko nema bodove. Glasaj za pesme!'));
+    render(ol, h('li', { class: 'empty' }, 'Kad DJ pusti pesmu, svaki glas za nju je bod za tvoj sto.'));
     return;
   }
-  render(ol, rows.map(([t, pts], i) =>
-    h('li', { class: t === table ? 'mine' : '' },
-      h('span', null, `${i === 0 ? '🏆 ' : `${i + 1}. `}Sto ${t}${t === table ? ' (tvoj)' : ''}`),
-      h('span', null, `${pts} ${plural(pts, 'bod', 'boda', 'bodova')}`))));
+  const top = rows.slice(0, 5);
+  const myIdx = rows.findIndex(([t]) => t === table);
+  if (myIdx >= 5) top.push(rows[myIdx]);
+  render(ol, top.map(([t, pts]) => {
+    const rank = rows.findIndex(([x]) => x === t) + 1;
+    return h('li', { class: t === table ? 'mine' : '' },
+      h('span', { class: 'rank' }, String(rank)),
+      h('span', null, `Sto ${t}`, t === table ? h('span', { class: 'tag' }, 'tvoj') : null),
+      h('span', { class: 'pts' }, `${pts} ${plural(pts, 'bod', 'boda', 'bodova')}`));
+  }));
 }
 
 function renderLimits() {
   const el = $('#limit-info');
   if (pub.p) {
-    el.textContent = 'Predlozi su trenutno pauzirani.';
+    el.textContent = 'Predlozi su pauzirani';
     return;
   }
   if (!me) {
@@ -286,15 +299,26 @@ function renderLimits() {
     return;
   }
   if (me.left > 0) {
-    el.textContent = `Možeš da predložiš još ${me.left} ${plural(me.left, 'pesmu', 'pesme', 'pesama')} ovog sata. Glasanje je neograničeno.`;
+    el.textContent = `Još ${me.left} ${plural(me.left, 'predlog', 'predloga', 'predloga')} ovog sata`;
   } else {
-    el.textContent = `Sledeći predlog za ${L.formatWait(me.wait || 60000)}. Do tada možeš da glasaš.`;
+    el.textContent = `Sledeći predlog za ${L.formatWait(me.wait || 60000)}`;
   }
 }
 
 // ---------------------------------------------------------------------------
 // pretraga i predlog
 // ---------------------------------------------------------------------------
+
+function setSearching(on) {
+  document.body.classList.toggle('is-searching', on);
+  show($('#search-clear'), on);
+}
+
+function endSearch() {
+  $('#search').value = '';
+  liveSearch.reset();
+  setSearching(false);
+}
 
 const liveSearch = createLiveSearch((state, results) => {
   const st = $('#search-state');
@@ -305,11 +329,11 @@ const liveSearch = createLiveSearch((state, results) => {
   } else if (state === 'loading') {
     st.textContent = 'Tražim…';
   } else if (state === 'empty') {
-    st.textContent = 'Nema rezultata. Probaj drugačije ili upiši pesmu ručno.';
+    st.textContent = 'Ništa nije pronađeno. Upiši pesmu ručno.';
     render(ul);
     $('#manual').open = true;
   } else if (state === 'error') {
-    st.textContent = 'Pretraga trenutno ne radi. Upiši pesmu ručno ispod.';
+    st.textContent = 'Pretraga ne radi. Upiši pesmu ručno.';
     render(ul);
     $('#manual').open = true;
   } else {
@@ -321,8 +345,8 @@ const liveSearch = createLiveSearch((state, results) => {
           h('div', { class: 'song-title' }, song.title),
           h('div', { class: 'song-artist' }, song.artist)),
         h('div', { class: 'qrow-actions' },
-          h('button', { class: 'btn btn-small btn-boost', type: 'button', 'aria-label': `Super Boost za ${song.title}`, onclick: () => openBoost({ song }, `${song.artist} — ${song.title}`) }, '⚡'),
-          h('button', { class: 'btn btn-small btn-primary', type: 'button', onclick: (e) => propose(song, e.currentTarget) }, 'Predloži')))));
+          h('button', { class: 'btn btn-small btn-bolt', type: 'button', 'aria-label': `Super Boost za ${song.title}`, onclick: () => openBoost({ song }, `${song.artist} — ${song.title}`) }, icon('bolt')),
+          h('button', { class: 'btn btn-small btn-ghost', type: 'button', onclick: (e) => propose(song, e.currentTarget) }, 'Predloži')))));
     for (const b of ul.querySelectorAll('button')) b.disabled = !connected();
   }
 });
@@ -330,10 +354,7 @@ const liveSearch = createLiveSearch((state, results) => {
 async function propose(song, btn) {
   const res = await busy(btn, () => request({ t: 'propose', song }));
   toast(res);
-  if (res.ok) {
-    $('#search').value = '';
-    liveSearch.reset();
-  }
+  if (res.ok) endSearch();
   return res;
 }
 
@@ -394,8 +415,7 @@ async function sendBoost(e) {
     closeBoost();
     toast(res);
     if (msg.song) {
-      $('#search').value = '';
-      liveSearch.reset();
+      endSearch();
       $('#manual-artist').value = '';
       $('#manual-title').value = '';
     }
@@ -430,7 +450,15 @@ function setupTable() {
 // ---------------------------------------------------------------------------
 
 function wire() {
-  $('#search').addEventListener('input', (e) => liveSearch.input(e.target.value));
+  $('#search').addEventListener('input', (e) => {
+    setSearching(e.target.value.trim().length > 0);
+    liveSearch.input(e.target.value);
+  });
+  $('#search-clear').addEventListener('click', () => {
+    endSearch();
+    $('#search').focus();
+  });
+  $('#manual').addEventListener('toggle', () => show($('#manual-form'), $('#manual').open));
   $('#manual-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const song = manualSong();
@@ -466,6 +494,7 @@ function wire() {
   });
   $('#boost-form').addEventListener('submit', sendBoost);
   $('#boost-cancel').addEventListener('click', closeBoost);
+  $('#boost-close').addEventListener('click', closeBoost);
   $('#boost-sheet').addEventListener('click', (e) => {
     if (e.target === e.currentTarget) closeBoost();
   });
@@ -480,15 +509,15 @@ function wire() {
 
 function init() {
   if (!L.isValidHostId(hostId)) {
-    $('#status-pill').className = 'pill st-err';
+    $('#status-pill').className = 'status status-compact st-err';
     $('#status-text').textContent = 'Neispravan link';
-    setNotice('🔗', 'Link nije ispravan', 'Skeniraj ponovo QR kod sa stola.');
+    setNotice('qr', 'Link nije ispravan', 'Skeniraj ponovo QR kod sa stola.');
     return;
   }
-  $('#table-label').textContent = table ? `Sto ${table}` : 'Bez stola';
+  $('#table-label').textContent = table ? `Sto ${table}` : '';
   setupTable();
   wire();
-  setNotice('⏳', 'Povezivanje…', 'Povezujem se sa DJ-em.');
+  setNotice('record', 'Povezivanje…', '', true);
   loadPeer().then(
     () => {
       net = new ClientNet({

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <title>Super Boost kodovi · DJ Želje</title>
+  <title>Boost kodovi · DJ Želje</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./css/style.css">
   <style>@page { size: A4; margin: 10mm; }</style>
@@ -12,15 +12,12 @@
 </head>
 <body class="page-print">
   <main id="app" class="wrap wrap-wide">
-    <section class="card no-print">
-      <h1>⚡ Super Boost kodovi za šank</h1>
-      <p class="muted">Iseci listiće. Kad gost plati boost, konobar ga ukuca na fiskalni račun i da gostu jedan listić. Svaki kod važi samo jednom. Kodovi ostaju važeći i na sledećim nastupima, dok ih ne obrišeš u DJ panelu.</p>
-      <div class="row">
-        <button class="btn btn-primary" type="button" id="print-btn">🖨 Štampaj</button>
-        <a class="btn btn-ghost" href="./dj.html">← DJ panel</a>
-      </div>
-      <p class="hint" id="codes-info"></p>
-    </section>
+    <div class="print-bar no-print">
+      <h1>Boost kodovi za šank</h1>
+      <a class="btn btn-ghost" href="./dj.html"><svg class="i" aria-hidden="true" focusable="false"><use href="./icons.svg#i-left"/></svg>DJ panel</a>
+      <button class="btn btn-primary" type="button" id="print-btn"><svg class="i" aria-hidden="true" focusable="false"><use href="./icons.svg#i-print"/></svg>Štampaj</button>
+      <p class="info" id="codes-info"></p>
+    </div>
     <div class="code-sheet" id="sheet"></div>
   </main>
 </body>

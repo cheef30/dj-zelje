@@ -52,21 +52,17 @@ function build() {
       h('div', { class: 'tc-venue' }, name),
       h('div', { class: 'tc-table' }, `Sto ${n}`),
       qrSvg(url, { label: `QR kod za sto ${n}`, ecl: 'M' }),
-      h('div', { class: 'tc-cta' }, 'Skeniraj i predloži pesmu 🎶'),
-      h('ul', { class: 'tc-steps' },
-        h('li', null, '1. Otvori kameru telefona i skeniraj kod'),
-        h('li', null, '2. Pretraži pesmu i predloži je DJ-u'),
-        h('li', null, '3. Glasaj 👍 za pesme koje voliš')),
-      h('div', { class: 'tc-url' }, url)));
+      h('div', { class: 'tc-cta' }, 'Skeniraj', h('br'), h('span', null, 'i predloži pesmu')),
+      h('div', { class: 'tc-mark' }, h('img', { src: './favicon.svg', alt: '' }), 'DJ Želje')));
   }
   render(sheet, cards);
   const pages = fmt === 'a6' ? cards.length : Math.ceil(cards.length / 4);
-  $('#qr-info').textContent = `${cards.length} kartica · ${pages} ${pages === 1 ? 'strana' : pages < 5 ? 'strane' : 'strana'} za štampu. Pre štampe skeniraj jednu karticu telefonom da proveriš.`;
+  $('#qr-info').textContent = `${cards.length} kartica · ${pages} ${pages === 1 ? 'strana' : pages < 5 ? 'strane' : 'strana'}`;
 }
 
 function init() {
   if (!L.isValidHostId(hostId)) {
-    error('Link nije ispravan. Otvori ovu stranicu preko dugmeta „QR za stolove” u DJ panelu.');
+    error('Link nije ispravan. Otvori ovu stranicu preko dugmeta „QR kartice” u DJ panelu.');
     show($('#qr-form'), false);
     return;
   }

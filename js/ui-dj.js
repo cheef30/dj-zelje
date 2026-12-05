@@ -1,5 +1,5 @@
 // js/ui-dj.js — DJ panel (host).
-import { h, $, show, render, clear, snackbar, confirmBox, fmtTime, fmtDate, copyText, appBase } from './dom.js';
+import { h, $, show, render, clear, snackbar, confirmBox, fmtTime, fmtDate, copyText, appBase, icon } from './dom.js';
 import { createStore, randInt } from './storage.js';
 import { acquireTabLock } from './tablock.js';
 import { Host } from './host.js';
@@ -20,7 +20,9 @@ let renderQueued = false;
 let pointerHeld = false;
 let qrFor = '';
 let demoQrFor = '';
+let queueRendered = false;
 const openMenus = new Set();
+const seenIds = new Set();
 
 // ---------------------------------------------------------------------------
 // pomoćne
@@ -34,14 +36,22 @@ function plural(n, one, few, many) {
   return many;
 }
 
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
 function coverEl(md5, label, cls = 'cover') {
   const url = L.coverUrl(md5, 112);
-  if (url) return h('img', { class: cls, src: url, alt: '', loading: 'lazy', width: 52, height: 52, referrerpolicy: 'no-referrer' });
+  if (url) return h('img', { class: cls, src: url, alt: '', loading: 'lazy', width: 48, height: 48, referrerpolicy: 'no-referrer' });
   return h('span', { class: cls, 'aria-hidden': 'true' }, (label || '?').trim().charAt(0).toUpperCase() || '♪');
 }
 
 function guestLink() {
   return `${appBase()}g.html?id=${encodeURIComponent(host.peerId)}`;
+}
+
+function setButton(btn, iconName, text) {
+  render(btn, icon(iconName), h('span', null, text));
 }
 
 // ---------------------------------------------------------------------------
@@ -51,7 +61,7 @@ function guestLink() {
 const STATUS = {
   idle: ['st-idle', 'Nastup nije počeo'],
   connecting: ['st-warn', 'Povezivanje…'],
-  live: ['st-ok', 'Uživo ✓'],
+  live: ['st-ok', 'Uživo'],
   reconnecting: ['st-warn', 'Ponovno povezivanje…'],
   'id-busy': ['st-warn', 'Ponovno povezivanje…'],
   'id-taken': ['st-err', 'Nastup je otvoren negde drugde'],
@@ -62,13 +72,13 @@ const STATUS = {
 };
 
 const PROBLEM = {
-  'id-busy': 'Ponovno povezivanje… Prethodna veza se još oslobađa na serveru (do 60 s). Adresa se ne menja, odštampani QR kodovi i dalje važe.',
-  'id-taken': 'Ovaj nastup je već otvoren na drugom uređaju ili pregledaču. Zatvori ga, pa klikni „Pokušaj ponovo”.',
-  'server-down': 'Server za povezivanje trenutno nije dostupan. Pokušavam ponovo automatski…',
-  reconnecting: 'Veza sa serverom je prekinuta, pokušavam ponovo. Gosti koji su već povezani i dalje mogu da šalju predloge.',
+  'id-busy': 'Ponovo se povezujem. Server oslobađa prethodnu vezu, to traje do 60 s. Odštampani QR kodovi i dalje važe.',
+  'id-taken': 'Ovaj nastup je otvoren na drugom uređaju ili pregledaču. Zatvori ga, pa pokušaj ponovo.',
+  'server-down': 'Server za povezivanje nije dostupan. Pokušavam ponovo automatski.',
+  reconnecting: 'Veza sa serverom je prekinuta. Gosti koji su već povezani i dalje šalju predloge.',
   unsupported: 'Ovaj pregledač ne podržava WebRTC. Koristi noviji Chrome, Safari ili Firefox.',
-  error: 'Greška pri povezivanju. Klikni „Pokušaj ponovo”.',
-  'lib-error': `Ne mogu da učitam biblioteku za povezivanje (PeerJS). ${libErrorText()}`,
+  error: 'Greška pri povezivanju.',
+  'lib-error': `Ne mogu da učitam biblioteku za povezivanje. ${libErrorText()}`,
 };
 
 function renderStatus() {
@@ -76,7 +86,7 @@ function renderStatus() {
   const s = host.active ? host.netStatus : 'idle';
   const [cls, text] = STATUS[s] || STATUS.idle;
   const pill = $('#status-pill');
-  pill.className = `pill ${cls}`;
+  pill.className = `status ${cls}`;
   let label = text;
   if (s === 'live' || s === 'reconnecting') {
     const p = host.people();
@@ -86,16 +96,16 @@ function renderStatus() {
   if (DEMO && host.active && demo) {
     // Simulirani gosti nisu na mreži, pa ih brojimo posebno.
     const p = host.people();
-    pill.className = 'pill st-ok';
-    label = `Demo ✓ · ${demo.count} simuliranih gostiju`;
+    pill.className = 'status st-ok';
+    label = `Demo · ${demo.count} simuliranih gostiju`;
     if (p.guests) label += ` + ${p.guests} ${plural(p.guests, 'pravi', 'prava', 'pravih')}`;
   }
   $('#status-text').textContent = label;
 
   const problem = host.active ? PROBLEM[s] : null;
   let msg = problem || '';
-  if (msg && s === 'server-down' && navigator.onLine === false) msg = 'Nema interneta. Čim se veza vrati, nastavljam automatski.';
-  if (DEMO && msg) msg = `Demo radi i bez interneta (simulirani gosti i TV u ovom pregledaču). Pravi telefoni: ${msg}`;
+  if (msg && s === 'server-down' && navigator.onLine === false) msg = 'Nema interneta. Nastavljam čim se veza vrati.';
+  if (DEMO && msg) msg = `Demo radi i bez interneta. Za prave telefone: ${msg}`;
   $('#net-problem-text').textContent = msg;
   show($('#net-problem'), !!msg);
   show($('#net-retry'), s === 'id-taken' || s === 'error' || s === 'lib-error');
@@ -127,6 +137,7 @@ function renderAll() {
   $('#top-sub').textContent = DEMO ? 'DJ panel · demo' : 'DJ panel';
   show($('#setup'), !st.active);
   show($('#live'), st.active);
+  show($('#tools'), st.active);
   if (!st.active) {
     renderArchive();
     return;
@@ -143,17 +154,18 @@ function renderAll() {
 function renderNow(st) {
   const box = $('#now-playing');
   const np = st.nowPlaying;
+  $('#now-box').classList.toggle('is-idle', !np);
   if (!np) {
-    render(box, h('p', { class: 'muted' }, 'Još ništa. Kad klikneš „Pušteno”, pesma se pojavi ovde.'));
+    render(box, h('p', { class: 'now-empty' }, 'Još ništa nije pušteno.'));
     return;
   }
   render(box,
     h('div', { class: 'song' },
       coverEl(np.cover, np.artist, 'cover cover-lg'),
       h('div', { class: 'song-text' },
-        h('div', { class: 'song-title' }, np.title),
+        h('div', { class: 'now-title' }, np.title),
         h('div', { class: 'song-artist' }, np.artist),
-        h('div', { class: 'small muted' }, `Pušteno u ${fmtTime(np.at)}`, np.boosted ? ' · ⚡ BOOST' : ''))));
+        h('div', { class: 'np-meta' }, `Pušteno u ${fmtTime(np.at)}`, np.boosted ? ' · boost' : ''))));
 }
 
 function itemSignature(item) {
@@ -161,40 +173,43 @@ function itemSignature(item) {
   return [item.id, L.voteCount(item), L.itemTables(item).join(','), item.boostAt, item.boostTable, ded, item.cover].join('#');
 }
 
-function buildItem(item) {
+function buildItem(item, isNew) {
   const votes = L.voteCount(item);
   const tables = L.itemTables(item);
-  const li = h('li', { class: `dj-item${item.boostAt ? ' is-boost' : ''}`, dataset: { id: item.id, sig: itemSignature(item) } });
+  const li = h('li', { class: `dj-item${item.boostAt ? ' is-boost' : ''}${isNew ? ' is-new' : ''}`, dataset: { id: item.id, sig: itemSignature(item) } });
   const head = h('div', { class: 'song' },
     h('span', { class: 'qpos' }, ''),
     coverEl(item.cover, item.artist),
     h('div', { class: 'song-text' },
-      h('div', { class: 'song-title' }, item.title, item.boostAt ? ' ' : '', item.boostAt ? h('span', { class: 'badge badge-boost' }, '⚡ BOOST') : null),
+      h('div', { class: 'song-title' }, item.title, item.boostAt ? ' ' : '', item.boostAt ? h('span', { class: 'badge badge-boost' }, 'Boost') : null),
       h('div', { class: 'song-artist' }, item.artist),
       h('div', { class: 'dj-meta' },
-        h('span', { class: 'dj-votes' }, `👍 ${votes}`),
-        tables.length ? h('span', null, `${tables.length === 1 ? 'Sto' : 'Stolovi'}: ${tables.join(', ')}`) : h('span', null, 'bez stola'),
-        h('span', null, `predloženo ${fmtTime(item.at)}`))));
+        h('span', { class: 'dj-votes' }, icon('up'), `${votes} ${plural(votes, 'glas', 'glasa', 'glasova')}`),
+        h('span', null, icon('users'), tables.length ? `${tables.length === 1 ? 'sto' : 'stolovi'} ${tables.join(', ')}` : 'bez stola'),
+        h('span', null, icon('clock'), fmtTime(item.at)))));
   li.appendChild(head);
 
   if (item.ded) {
-    const who = item.ded.table ? ` (sto ${item.ded.table})` : '';
-    const dedBox = h('div', { class: 'dj-ded' }, h('div', null, h('strong', null, `Posveta${who}: `), item.ded.text));
-    if (item.ded.status === 'pending') {
+    const who = item.ded.table ? `Posveta, sto ${item.ded.table}` : 'Posveta';
+    const pending = item.ded.status === 'pending';
+    const dedBox = h('div', { class: `dj-ded${pending ? '' : ' is-done'}` },
+      h('div', null, h('strong', null, `${who}: `), item.ded.text));
+    if (pending) {
       dedBox.appendChild(h('div', { class: 'row' },
-        h('button', { class: 'btn btn-small btn-boost', type: 'button', dataset: { action: 'ded-ok', id: item.id } }, '✓ Odobri za TV'),
+        h('button', { class: 'btn btn-small btn-boost', type: 'button', dataset: { action: 'ded-ok', id: item.id } }, icon('tv'), 'Prikaži na TV-u'),
         h('button', { class: 'btn btn-small btn-ghost', type: 'button', dataset: { action: 'ded-no', id: item.id } }, 'Odbij posvetu')));
     } else {
-      dedBox.appendChild(h('div', { class: 'small muted' }, item.ded.status === 'approved' ? '✓ Prikazano na TV-u' : 'Posveta odbijena'));
+      const ok = item.ded.status === 'approved';
+      dedBox.appendChild(h('div', { class: 'ded-state' }, icon(ok ? 'tv' : 'x'), ok ? 'Prikazano na TV-u' : 'Posveta odbijena'));
     }
     li.appendChild(dedBox);
   }
 
   const menu = h('details', { class: 'more', dataset: { menu: item.id } },
-    h('summary', { 'aria-label': 'Još opcija' }, '⋯'),
+    h('summary', { 'aria-label': 'Još opcija' }, icon('more')),
     h('div', { class: 'more-menu' },
-      h('button', { class: 'btn btn-small btn-ghost', type: 'button', dataset: { action: 'ban-song', id: item.id } }, '🚫 Zabrani ovu pesmu'),
-      h('button', { class: 'btn btn-small btn-ghost', type: 'button', dataset: { action: 'ban-artist', id: item.id } }, '🚫 Zabrani izvođača')));
+      h('button', { class: 'btn btn-small btn-ghost', type: 'button', dataset: { action: 'ban-song', id: item.id } }, icon('ban'), 'Zabrani ovu pesmu'),
+      h('button', { class: 'btn btn-small btn-ghost', type: 'button', dataset: { action: 'ban-artist', id: item.id } }, icon('ban'), 'Zabrani izvođača')));
   if (openMenus.has(item.id)) menu.open = true;
   menu.addEventListener('toggle', () => {
     if (menu.open) openMenus.add(item.id);
@@ -202,9 +217,9 @@ function buildItem(item) {
   });
 
   li.appendChild(h('div', { class: 'dj-actions' },
-    h('button', { class: 'btn btn-play', type: 'button', dataset: { action: 'played', id: item.id }, 'aria-label': `Pušteno: ${item.title}` }, 'Pušteno ✓'),
+    h('button', { class: 'btn btn-play', type: 'button', dataset: { action: 'played', id: item.id }, 'aria-label': `Pušteno: ${item.title}` }, icon('check'), 'Pušteno'),
     h('span', { class: 'spacer' }),
-    h('button', { class: 'btn btn-reject', type: 'button', dataset: { action: 'reject', id: item.id }, 'aria-label': `Odbij: ${item.title}` }, 'Odbij ✕'),
+    h('button', { class: 'btn btn-reject', type: 'button', dataset: { action: 'reject', id: item.id }, 'aria-label': `Odbij: ${item.title}` }, icon('x'), 'Odbij'),
     menu));
   return li;
 }
@@ -212,13 +227,12 @@ function buildItem(item) {
 function renderQueue(st) {
   const ol = $('#queue');
   const sorted = L.sortQueue(st.queue);
-  $('#queue-count').textContent = `(${sorted.length}/${L.LIMITS.MAX_QUEUE})`;
+  $('#queue-count').textContent = `${sorted.length} / ${L.LIMITS.MAX_QUEUE}`;
   show($('#paused-badge'), st.paused);
   if (!sorted.length) {
     for (const id of Array.from(openMenus)) openMenus.delete(id);
-    render(ol, h('li', { class: 'empty' }, st.paused
-      ? 'Predlozi su pauzirani. Gosti i dalje mogu da glasaju.'
-      : 'Lista je prazna. Čim gosti skeniraju QR i predlože pesmu, pojaviće se ovde.'));
+    render(ol, h('li', { class: 'empty' }, icon('record'), st.paused ? 'Predlozi su pauzirani.' : 'Još nema predloga.'));
+    queueRendered = true;
     return;
   }
   // Keyed: postojeći elementi se zadržavaju ako se pesma nije promenila (da se klik ne izgubi).
@@ -228,22 +242,26 @@ function renderQueue(st) {
   sorted.forEach((item, idx) => {
     let li = existing[item.id];
     if (!li || li.dataset.sig !== itemSignature(item)) {
-      const fresh = buildItem(item);
+      const isNew = queueRendered && !seenIds.has(item.id);
+      const fresh = buildItem(item, isNew);
       if (li) ol.replaceChild(fresh, li);
       li = fresh;
     }
-    li.querySelector('.qpos').textContent = String(idx + 1);
+    seenIds.add(item.id);
+    li.querySelector('.qpos').textContent = pad2(idx + 1);
     keep.add(li);
     const at = ol.children[idx];
     if (at !== li) ol.insertBefore(li, at || null);
   });
   for (const li of Array.from(ol.children)) if (!keep.has(li)) ol.removeChild(li);
   for (const id of Array.from(openMenus)) if (!st.queue.some((x) => x.id === id)) openMenus.delete(id);
+  queueRendered = true;
 }
 
 function renderControls(st) {
-  $('#pause-btn').textContent = st.paused ? '▶ Nastavi primanje predloga' : '⏸ Pauziraj predloge';
-  $('#pause-btn').className = `btn btn-block ${st.paused ? 'btn-boost' : 'btn-ghost'}`;
+  const btn = $('#pause-btn');
+  setButton(btn, st.paused ? 'play' : 'pause', st.paused ? 'Nastavi predloge' : 'Pauza');
+  btn.setAttribute('aria-pressed', st.paused ? 'true' : 'false');
   const sel = $('#max-per-hour');
   if (document.activeElement !== sel) sel.value = String(st.settings.maxPerHour);
   const range = $('#cooldown');
@@ -253,16 +271,18 @@ function renderControls(st) {
   clear(list);
   st.banned.forEach((b, i) => {
     list.appendChild(h('li', null,
-      h('span', null, b.type === 'artist' ? '🎤 ' : '🎵 ', b.label),
-      h('button', { class: 'btn btn-small btn-ghost', type: 'button', dataset: { action: 'unban', index: String(i) } }, 'Ukloni')));
+      h('span', null, icon('ban'), b.type === 'artist' ? `${b.label}` : `${b.label} (pesma)`),
+      h('button', { class: 'btn btn-small btn-quiet', type: 'button', dataset: { action: 'unban', index: String(i) } }, 'Ukloni')));
   });
 }
 
 function renderCodes() {
   const s = L.codeStats(host.codes);
-  $('#codes-stats').textContent = s.total
-    ? `Iskorišćeno: ${s.used} od ${s.total} (preostalo ${s.unused})`
-    : 'Još nema kodova.';
+  if (s.total) {
+    render($('#codes-stats'), h('strong', null, String(s.unused)), `${plural(s.unused, 'slobodan', 'slobodna', 'slobodnih')} od ${s.total}`);
+  } else {
+    render($('#codes-stats'), 'Još nema kodova.');
+  }
   const list = $('#codes-list');
   clear(list);
   const codes = Object.keys(host.codes.codes).sort((a, b) => host.codes.codes[b].c - host.codes.codes[a].c || (a < b ? -1 : 1));
@@ -278,13 +298,13 @@ function renderStats(st) {
   const s = L.sessionStats(st);
   const stat = (num, label) => h('div', { class: 'stat' }, h('div', { class: 'stat-num' }, String(num)), h('div', { class: 'stat-label' }, label));
   render($('#stats'),
-    stat(s.guests, 'gostiju'),
-    stat(s.proposals, 'predloga'),
-    stat(s.boosts, 'boostova'),
-    stat(s.played, 'puštenih pesama'),
-    h('div', { class: 'stat', style: 'grid-column:1/-1' },
-      h('div', { class: 'stat-num' }, s.topTable ? `🏆 Sto ${s.topTable.table}` : '—'),
-      h('div', { class: 'stat-label' }, s.topTable ? `sto večeri · ${s.topTable.points} bodova` : 'sto večeri (još niko nema bodove)')));
+    stat(s.guests, plural(s.guests, 'gost', 'gosta', 'gostiju')),
+    stat(s.proposals, plural(s.proposals, 'predlog', 'predloga', 'predloga')),
+    stat(s.played, plural(s.played, 'puštena', 'puštene', 'puštenih')),
+    stat(s.boosts, plural(s.boosts, 'boost', 'boosta', 'boostova')),
+    h('div', { class: 'stat stat-wide' },
+      h('div', { class: 'stat-num' }, s.topTable ? `Sto ${s.topTable.table}` : '—'),
+      h('div', { class: 'stat-label' }, s.topTable ? `sto večeri · ${s.topTable.points} ${plural(s.topTable.points, 'bod', 'boda', 'bodova')}` : 'sto večeri')));
 }
 
 function renderHistory(st) {
@@ -295,10 +315,10 @@ function renderHistory(st) {
   }
   render(ol, st.history.slice(0, 100).map((x) =>
     h('li', { class: 'qrow' },
-      h('span', { class: 'small muted nowrap' }, fmtTime(x.at)),
+      h('span', { class: 'small muted nowrap num' }, fmtTime(x.at)),
       h('div', { class: 'song-text' },
         h('div', { class: 'song-title' }, x.title),
-        h('div', { class: 'song-artist' }, `${x.artist} · 👍 ${x.votes}`)))));
+        h('div', { class: 'song-artist' }, `${x.artist} · ${x.votes} ${plural(x.votes, 'glas', 'glasa', 'glasova')}`)))));
 }
 
 function renderShare() {
@@ -311,7 +331,7 @@ function renderShare() {
     qrFor = link;
     loadQr().then(
       () => render($('#guest-qr'), qrSvg(link, { label: 'QR kod za goste' })),
-      () => render($('#guest-qr'), h('p', { class: 'small msg-err' }, 'QR kod nije učitan (proveri internet). Link ispod radi.')),
+      () => render($('#guest-qr'), h('p', { class: 'small msg-err' }, 'QR kod nije učitan. Link radi.')),
     );
   }
   if (DEMO) renderDemoPhone(link);
@@ -322,7 +342,7 @@ function renderDemoPhone(link) {
   if (host.netStatus !== 'live') {
     if (demoQrFor) {
       demoQrFor = '';
-      render(box, 'Kad se demo poveže na internet, ovde će se pojaviti QR kod da probaš i sa pravim telefonom.');
+      render(box);
     }
     return;
   }
@@ -333,13 +353,13 @@ function renderDemoPhone(link) {
     render(box,
       h('div', { class: 'qr-box' },
         qrSvg(phoneLink, { label: 'QR kod za probu sa telefonom' }),
-        h('div', null,
-          h('strong', null, 'Probaj sa pravim telefonom: '),
-          'skeniraj kod (sto 7) ili otvori ',
-          h('a', { href: phoneLink, target: '_blank', rel: 'noopener' }, 'stranicu za gosta'),
-          ' u novom tabu.')));
+        h('div', { class: 'small' },
+          h('strong', null, 'Probaj telefonom'),
+          h('br'),
+          h('span', { class: 'muted' }, 'sto 7 · '),
+          h('a', { href: phoneLink, target: '_blank', rel: 'noopener' }, 'otvori kao gost'))));
   }, () => {
-    render(box, h('a', { href: phoneLink, target: '_blank', rel: 'noopener' }, 'Otvori stranicu za gosta (sto 7)'));
+    render(box, h('a', { href: phoneLink, target: '_blank', rel: 'noopener' }, 'Otvori kao gost (sto 7)'));
   });
 }
 
@@ -357,6 +377,14 @@ function renderArchive() {
           a.stats.topTable ? ` · sto večeri: ${a.stats.topTable.table}` : '')))));
   const input = $('#setup-name');
   if (document.activeElement !== input && !input.value) input.value = host.state.name || '';
+  updateNameWarn();
+}
+
+/** Upozorenje samo kad novo ime menja adresu nastupa (a stara je već postojala). */
+function updateNameWarn() {
+  const old = host && host.state.name ? L.slugify(host.state.name) : '';
+  const now = L.slugify($('#setup-name').value.trim());
+  show($('#name-warn'), !DEMO && !!old && !!now && old !== now);
 }
 
 // ---------------------------------------------------------------------------
@@ -396,16 +424,16 @@ async function onQueueClick(e) {
       if (item) {
         openMenus.delete(id);
         host.banSong(id);
-        snackbar(`Zabranjena do kraja večeri: ${item.title}`);
+        snackbar(`Zabranjeno do kraja večeri: ${item.title}`);
       }
       break;
     case 'ban-artist':
       if (item) {
         openMenus.delete(id);
-        const ok = await confirmBox('Zabraniti izvođača?', `„${item.artist}” do kraja večeri. Sve njegove pesme se sklanjaju sa liste.`, 'Zabrani');
+        const ok = await confirmBox('Zabraniti izvođača?', `„${item.artist}” do kraja večeri. Sve njegove pesme odlaze sa liste.`, 'Zabrani');
         if (ok) {
           const n = host.banArtist(item.artist);
-          snackbar(`Zabranjen izvođač: ${item.artist} (uklonjeno ${n})`);
+          snackbar(`Zabranjen izvođač: ${item.artist} (sklonjeno ${n})`);
         }
       }
       break;
@@ -414,21 +442,26 @@ async function onQueueClick(e) {
   }
 }
 
+function wakeProblem(text) {
+  $('#wake-status').textContent = text;
+  $('#wake-chip').title = 'Isključi automatsko zaključavanje ekrana i drži uređaj na punjaču.';
+  show($('#wake-chip'), true);
+}
+
 async function requestWakeLock() {
-  const status = $('#wake-status');
   if (!('wakeLock' in navigator) || !navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') {
-    status.textContent = ' Ovaj pregledač ne može sam da drži ekran upaljen — isključi automatsko zaključavanje ekrana.';
+    wakeProblem('Ekran može da se ugasi');
     return;
   }
   if (wakeLock || document.visibilityState !== 'visible') return;
   try {
     wakeLock = await navigator.wakeLock.request('screen');
-    status.textContent = ' Ekran se neće sam ugasiti dok je ovaj tab otvoren.';
+    show($('#wake-chip'), false);
     wakeLock.addEventListener('release', () => {
       wakeLock = null;
     });
   } catch (e) {
-    status.textContent = ' Ekran može da se ugasi — isključi automatsko zaključavanje ekrana.';
+    wakeProblem('Ekran može da se ugasi');
   }
 }
 
@@ -438,6 +471,11 @@ function startLive() {
   });
   requestWakeLock();
   scheduleRender();
+}
+
+function togglePause() {
+  host.setPaused(!host.state.paused);
+  snackbar(host.state.paused ? 'Predlozi su pauzirani. Glasanje radi.' : 'Predlozi su ponovo otvoreni.');
 }
 
 function wireControls() {
@@ -455,6 +493,7 @@ function wireControls() {
   queue.addEventListener('pointercancel', release);
   queue.addEventListener('pointerleave', release);
 
+  $('#setup-name').addEventListener('input', updateNameWarn);
   $('#setup-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const name = $('#setup-name').value.trim();
@@ -466,10 +505,8 @@ function wireControls() {
     startLive();
   });
 
-  $('#pause-btn').addEventListener('click', () => {
-    host.setPaused(!host.state.paused);
-    snackbar(host.state.paused ? 'Predlozi su pauzirani. Glasanje i dalje radi.' : 'Predlozi su ponovo otvoreni.');
-  });
+  $('#pause-btn').addEventListener('click', togglePause);
+  $('#resume-btn').addEventListener('click', togglePause);
 
   const sel = $('#max-per-hour');
   for (let i = L.LIMITS.MIN_PER_HOUR; i <= L.LIMITS.MAX_PER_HOUR; i++) sel.appendChild(h('option', { value: String(i) }, String(i)));
@@ -488,7 +525,7 @@ function wireControls() {
     if (!name) return;
     const n = host.banArtist(name);
     input.value = '';
-    snackbar(`Zabranjen izvođač: ${name}${n ? ` (uklonjeno ${n})` : ''}`);
+    snackbar(`Zabranjen izvođač: ${name}${n ? ` (sklonjeno ${n})` : ''}`);
   });
   $('#ban-list').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-action="unban"]');
@@ -497,32 +534,35 @@ function wireControls() {
 
   $('#gen-codes').addEventListener('click', () => {
     host.generateCodes(20);
-    snackbar('Napravljeno je 20 novih kodova. Klikni „Štampaj kodove”.');
+    snackbar('20 novih kodova. Odštampaj ih za šank.');
   });
   $('#clear-codes').addEventListener('click', async () => {
-    const ok = await confirmBox('Obrisati sve kodove?', 'Odštampani kodovi više neće raditi. Ovo ne može da se poništi.', 'Obriši sve');
+    const ok = await confirmBox('Obrisati sve kodove?', 'Odštampani kodovi prestaju da rade. Ovo ne može da se vrati.', 'Obriši sve');
     if (ok) host.clearCodes();
   });
 
   $('#copy-guest').addEventListener('click', async () => {
     const ok = await copyText(guestLink());
-    snackbar(ok ? 'Link je kopiran.' : 'Kopiranje nije uspelo — označi link i kopiraj ručno.');
+    snackbar(ok ? 'Link je kopiran.' : 'Kopiranje nije uspelo. Link je ispod QR koda.');
   });
 
   $('#end-btn').addEventListener('click', async () => {
-    const ok = await confirmBox('Kraj nastupa?',
-      'Gosti će videti poruku „DJ trenutno ne nastupa”. Lista se arhivira. Boost kodovi ostaju za sledeći put.',
+    const ok = await confirmBox('Završiti nastup?',
+      'Gosti i TV vide da ne nastupaš. Lista ide u arhivu, boost kodovi ostaju.',
       'Završi nastup');
     if (!ok) return;
     if (demo) demo.stop();
     await host.end();
     qrFor = '';
+    seenIds.clear();
+    queueRendered = false;
     if (DEMO) {
+      show($('#demo-banner'), false);
       render($('#setup'),
-        h('h1', null, 'Demo je završen'),
-        h('p', { class: 'muted' }, 'Gosti i TV sada vide poruku „DJ trenutno ne nastupa”.'),
+        h('h1', null, 'Demo je gotov'),
+        h('p', { class: 'muted' }, 'Gosti i TV sada vide da DJ ne nastupa.'),
         h('div', { class: 'row' },
-          h('button', { class: 'btn btn-play', type: 'button', onclick: () => location.reload() }, '▶ Pokreni demo ponovo'),
+          h('button', { class: 'btn btn-play', type: 'button', onclick: () => location.reload() }, icon('play', 'i-fill'), 'Pokreni ponovo'),
           h('a', { class: 'btn btn-ghost', href: './index.html' }, 'Početna')));
     }
     snackbar('Nastup je završen.');
@@ -537,7 +577,7 @@ function wireControls() {
     if (!demo) return;
     if (demo.running) demo.stop();
     else demo.resume();
-    $('#demo-toggle').textContent = demo.running ? '⏸ Zaustavi simulaciju' : '▶ Nastavi simulaciju';
+    setButton($('#demo-toggle'), demo.running ? 'pause' : 'play', demo.running ? 'Zaustavi goste' : 'Pusti goste');
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -562,7 +602,7 @@ async function init() {
   const lock = await acquireTabLock(DEMO ? 'djz-lock-demo' : 'djz-lock-dj');
   if (!lock.ok) {
     show($('#blocked'));
-    $('#status-pill').className = 'pill st-err';
+    $('#status-pill').className = 'status st-err';
     $('#status-text').textContent = 'Već otvoreno';
     $('#blocked-retry').addEventListener('click', () => location.reload());
     return;
@@ -576,7 +616,7 @@ async function init() {
     host.generateCodes(20);
     startLive();
     demo = startDemo(host, randInt);
-    $('#demo-count').textContent = `${demo.count} simuliranih gostiju`;
+    $('#demo-count').textContent = `${demo.count} simuliranih gostiju predlaže i glasa`;
     show($('#demo-banner'));
     // Demo kodovi žive samo u memoriji ovog taba; vide se u „Svi kodovi”.
     show($('#print-codes'), false);

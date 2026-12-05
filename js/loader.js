@@ -1,5 +1,5 @@
 // js/loader.js — učitavanje biblioteka sa CDN-a i prikaz jasne greške umesto prazne stranice.
-import { h, clear } from './dom.js';
+import { h, clear, icon } from './dom.js';
 
 const pending = new Map();
 
@@ -33,8 +33,8 @@ export function loadLib(lib) {
 /** Prikaz greške preko cele stranice, sa dugmetom za ponovno učitavanje. */
 export function showFatal(title, text) {
   const box = h('div', { class: 'fatal', role: 'alert' },
-    h('div', { class: 'card fatal-card' },
-      h('div', { class: 'fatal-icon', 'aria-hidden': 'true' }, '⚠\uFE0F'),
+    h('div', { class: 'fatal-card' },
+      h('div', { class: 'fatal-icon', 'aria-hidden': 'true' }, icon('alert')),
       h('h1', null, title),
       h('p', null, text),
       h('button', { class: 'btn btn-primary', type: 'button', onclick: () => location.reload() }, 'Učitaj ponovo')));

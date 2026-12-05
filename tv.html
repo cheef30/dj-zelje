@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0d0e12">
+  <meta name="theme-color" content="#0f0d0b">
   <meta name="robots" content="noindex">
   <title>TV · DJ Želje</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
@@ -12,27 +12,27 @@
 </head>
 <body class="page-tv">
   <main id="app" class="tv">
-    <noscript><div class="banner banner-err">Za rad TV ekrana uključi JavaScript.</div></noscript>
+    <noscript><div class="banner banner-err">Uključi JavaScript.</div></noscript>
     <div class="tv-head">
       <div class="tv-title" id="tv-name">DJ Želje</div>
-      <div class="tv-status">
-        <span class="pill st-warn" id="status-pill" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="status-text">Povezivanje…</span></span>
-        <button class="btn btn-small btn-ghost" type="button" id="fs-btn" hidden>⛶ Ceo ekran</button>
+      <div class="tv-status" id="tv-status">
+        <span class="status st-warn" id="status-pill" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="status-text">Povezivanje…</span></span>
+        <button class="tool" type="button" id="fs-btn" hidden><svg class="i" aria-hidden="true" focusable="false"><use href="./icons.svg#i-full"/></svg><span>Ceo ekran</span></button>
       </div>
     </div>
 
     <div class="tv-big-msg" id="tv-msg" hidden>
-      <div id="tv-msg-icon" aria-hidden="true">🎧</div>
-      <div id="tv-msg-title"></div>
-      <div class="muted" id="tv-msg-text" style="font-size:0.6em;font-weight:600;margin-top:0.5em"></div>
+      <div class="notice-icon" id="tv-msg-icon" aria-hidden="true"></div>
+      <div class="tv-msg-title" id="tv-msg-title"></div>
+      <div class="tv-msg-text" id="tv-msg-text"></div>
     </div>
 
     <section class="tv-main" id="tv-main">
-      <div class="tv-now">
-        <div class="eyebrow">Sada svira</div>
+      <div class="tv-now now is-idle" id="tv-now-box">
+        <div class="now-label"><span class="eq" aria-hidden="true"><span></span><span></span><span></span></span><span>Sada svira</span></div>
         <div id="tv-now"></div>
       </div>
-      <div class="tv-card" style="flex:1 1 auto;overflow:hidden">
+      <div class="tv-card tv-next-card">
         <h2>Sledeće</h2>
         <ol class="list tv-list" id="tv-next"></ol>
       </div>
@@ -40,12 +40,12 @@
 
     <aside class="tv-side" id="tv-side">
       <div class="tv-card">
-        <h2>🏆 Stolovi</h2>
+        <h2>Stolovi</h2>
         <ol class="list tv-leader" id="tv-leader"></ol>
       </div>
       <div class="tv-qr" id="tv-qr-box">
         <div id="tv-qr"></div>
-        <div class="tv-qr-text">Skeniraj i predloži pesmu</div>
+        <div class="tv-qr-text">Skeniraj<span>i predloži pesmu</span></div>
       </div>
     </aside>
   </main>
