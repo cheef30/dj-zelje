@@ -624,6 +624,33 @@ export function markPlayed(state, id, now) {
   return item;
 }
 
+/** Pušteno sa snimkom za „Poništi”. Vraća snimak ili null. */
+export function playItem(state, id, now) {
+  const item = findItem(state, id);
+  if (!item) return null;
+  const prevPlayed = {};
+  for (const k of item.keys) prevPlayed[k] = Object.prototype.hasOwnProperty.call(state.played, k) ? state.played[k] : null;
+  const snap = { item, prevNow: state.nowPlaying, prevPlayed, prevTables: Object.assign({}, state.tables) };
+  markPlayed(state, id, now);
+  return snap;
+}
+
+/** Vraća pesmu na listu, ali samo dok posle nje nije puštena druga. */
+export function undoPlayed(state, snap) {
+  if (!snap || !snap.item) return false;
+  if (!state.history.length || state.history[0].id !== snap.item.id) return false;
+  if (findByKeys(state, snap.item.keys)) return false;
+  state.history.shift();
+  state.nowPlaying = snap.prevNow || null;
+  for (const k of Object.keys(snap.prevPlayed)) {
+    if (snap.prevPlayed[k] === null) delete state.played[k];
+    else state.played[k] = snap.prevPlayed[k];
+  }
+  state.tables = Object.assign({}, snap.prevTables);
+  state.queue.push(snap.item);
+  return true;
+}
+
 /** Odbij: pesma ne može ponovo do kraja večeri. Vraća snimak za „Poništi”. */
 export function rejectItem(state, id, now) {
   const idx = state.queue.findIndex((x) => x.id === id);
@@ -744,9 +771,33 @@ export function endSession(state, now) {
 function publicItem(item) {
   const o = { i: item.id, a: item.artist, t: item.title, v: voteCount(item) };
   if (item.cover) o.c = item.cover;
+  if (item.dz) o.z = item.dz;
   if (item.boostAt) o.b = 1;
   if (item.ded && item.ded.status === 'approved') o.d = item.ded.text;
   return o;
+}
+
+/** Poslednja dodata pesma (TV kratko javlja „Nova pesma na listi”). */
+function lastAdded(queue) {
+  let last = null;
+  for (const it of queue) if (!last || it.at > last.at || (it.at === last.at && idNum(it.id) > idNum(last.id))) last = it;
+  return last ? { i: last.id, a: last.artist, t: last.title } : null;
+}
+
+/**
+ * Da li je pesma iz pretrage već na (javnoj) listi. Vraća { item, pos } ili null.
+ * `q` su stavke iz publicState (a, t, z).
+ */
+export function queueMatch(q, song) {
+  if (!Array.isArray(q) || !song) return null;
+  const keys = songKeys(song);
+  for (let i = 0; i < q.length; i++) {
+    const it = q[i];
+    if (!it) continue;
+    const itKeys = songKeys({ id: it.z, artist: it.a, title: it.t });
+    if (sharesKey(itKeys, keys)) return { item: it, pos: i + 1 };
+  }
+  return null;
 }
 
 /** Javno stanje. `role` = 'guest' ili 'tv' (TV dobija samo sledećih 5). */
@@ -755,7 +806,7 @@ export function publicState(state, now, role = 'guest') {
   const q = (role === 'tv' ? sorted.slice(0, LIMITS.TV_NEXT) : sorted).map(publicItem);
   let np = null;
   if (state.nowPlaying) {
-    np = { a: state.nowPlaying.artist, t: state.nowPlaying.title };
+    np = { i: state.nowPlaying.id, a: state.nowPlaying.artist, t: state.nowPlaying.title };
     if (state.nowPlaying.cover) np.c = state.nowPlaying.cover;
   }
   const out = {
@@ -765,6 +816,7 @@ export function publicState(state, now, role = 'guest') {
     np,
     q,
     n: state.queue.length,
+    la: lastAdded(state.queue),
     tb: leaderboard(state),
     ded: state.tvDed.slice(-LIMITS.PUBLIC_DEDICATIONS).map((d) => ({ id: d.id, h: d.head, x: d.text, a: d.artist, t: d.title, at: d.at })),
     lim: { h: state.settings.maxPerHour, cd: state.settings.cooldownMin, max: LIMITS.MAX_QUEUE },
@@ -776,9 +828,14 @@ export function publicState(state, now, role = 'guest') {
 /** Lični podaci za jednog gosta: za šta je glasao, koliko predloga mu je ostalo. */
 export function personalState(state, gid, now) {
   const votes = [];
-  for (const item of state.queue) if (item.voters[gid] !== undefined) votes.push(item.id);
+  const mine = [];
+  for (const item of state.queue) {
+    if (item.voters[gid] !== undefined) votes.push(item.id);
+    if (item.by === gid) mine.push(item.id);
+  }
   return {
     votes,
+    mine,
     left: proposalsLeft(state, gid, now),
     wait: proposalWait(state, gid, now),
     bb: boostBlockWait(state, gid, now),

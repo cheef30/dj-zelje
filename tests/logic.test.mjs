@@ -409,6 +409,35 @@ describe('takmičenje stolova', () => {
     L.rejectItem(s, r2.item.id, T0);
     assert.equal(s.tables[9], undefined);
   });
+
+  test('Poništi „Pušteno” vraća listu, bodove, „Sada svira” i istoriju', () => {
+    const s = live();
+    const first = L.proposeSong(s, g('guestaaaa', 1), song('A', 'Prva'), T0);
+    L.playItem(s, first.item.id, T0 + MIN);
+    const r = L.proposeSong(s, g('guestbbbb', 2), song('B', 'Druga'), T0 + MIN);
+    L.vote(s, g('guestcccc', 3), r.item.id, true, T0 + MIN);
+    const before = JSON.parse(JSON.stringify({ q: s.queue, t: s.tables, np: s.nowPlaying, h: s.history, p: s.played }));
+    const snap = L.playItem(s, r.item.id, T0 + 2 * MIN);
+    assert.equal(s.nowPlaying.title, 'Druga');
+    assert.equal(s.tables[3], 1);
+    assert.equal(L.undoPlayed(s, snap), true);
+    assert.deepEqual(JSON.parse(JSON.stringify({ q: s.queue, t: s.tables, np: s.nowPlaying, h: s.history, p: s.played })), before);
+    // Ista pesma ponovo može na listu bez čekanja (cooldown je poništen).
+    assert.equal(L.cooldownWait(s, r.item.keys, T0 + 3 * MIN), 0);
+  });
+
+  test('Poništi „Pušteno” ne radi kad je posle puštena druga pesma', () => {
+    const s = live({ maxPerHour: 10, cooldownMin: 60 });
+    const a = L.proposeSong(s, g('guestaaaa', 1), song('A', 'Prva'), T0);
+    const b = L.proposeSong(s, g('guestbbbb', 2), song('B', 'Druga'), T0);
+    const snap = L.playItem(s, a.item.id, T0 + MIN);
+    L.playItem(s, b.item.id, T0 + 2 * MIN);
+    assert.equal(L.undoPlayed(s, snap), false);
+    assert.equal(s.nowPlaying.title, 'Druga');
+    assert.equal(s.queue.length, 0);
+    assert.equal(L.undoPlayed(s, null), false);
+    assert.equal(L.playItem(s, 'q999', T0), null);
+  });
 });
 
 describe('javno stanje', () => {
@@ -450,8 +479,37 @@ describe('javno stanje', () => {
     const r = L.proposeSong(s, g('guestaaaa'), song('A', 'B'), T0);
     const me = L.personalState(s, 'guestaaaa', T0);
     assert.deepEqual(me.votes, [r.item.id]);
+    assert.deepEqual(me.mine, [r.item.id]);
     assert.equal(me.left, 1);
     assert.equal(me.wait, 0);
+    L.vote(s, g('guestbbbb'), r.item.id, true, T0);
+    const other = L.personalState(s, 'guestbbbb', T0);
+    assert.deepEqual(other.votes, [r.item.id]);
+    assert.deepEqual(other.mine, []);
+  });
+
+  test('„Sada svira” ima id, a lista javlja poslednju dodatu pesmu', () => {
+    const s = live({ maxPerHour: 10, cooldownMin: 60 });
+    assert.equal(L.publicState(s, T0).la, null);
+    const a = L.proposeSong(s, g('guestaaaa'), song('A', 'Prva'), T0);
+    const b = L.proposeSong(s, g('guestbbbb'), song('B', 'Druga'), T0);
+    L.vote(s, g('guestcccc'), a.item.id, true, T0);
+    assert.deepEqual(L.publicState(s, T0, 'tv').la, { i: b.item.id, a: 'B', t: 'Druga' });
+    L.markPlayed(s, a.item.id, T0 + MIN);
+    assert.equal(L.publicState(s, T0 + MIN).np.i, a.item.id);
+  });
+
+  test('pesma iz pretrage se prepoznaje na listi (Deezer id ili naziv)', () => {
+    const s = live({ maxPerHour: 10, cooldownMin: 60 });
+    L.proposeSong(s, g('guestaaaa'), song('Riblja Čorba', 'Lutka sa naslovne strane', { id: 555 }), T0);
+    L.proposeSong(s, g('guestbbbb'), song('Ceca', 'Lepi grome moj'), T0);
+    const q = L.publicState(s, T0).q;
+    assert.equal(L.queueMatch(q, song('Riblja Corba', 'Nešto drugo', { id: 555 })).pos, 1);
+    const m = L.queueMatch(q, song('CECA', 'Lepi grome moj (Official Video)', { id: 777 }));
+    assert.equal(m.pos, 2);
+    assert.equal(m.item.t, 'Lepi grome moj');
+    assert.equal(L.queueMatch(q, song('Ceca', 'Beograd')), null);
+    assert.equal(L.queueMatch(null, song('A', 'B')), null);
   });
 });
 

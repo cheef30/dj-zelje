@@ -288,10 +288,17 @@ export class Host {
 
   // ---- akcije DJ-a -----------------------------------------------------------
 
+  /** Vraća snimak za „Poništi” (ili null). */
   played(id) {
-    const item = L.markPlayed(this.state, id, Date.now());
-    if (item) this._changed();
-    return item;
+    const snap = L.playItem(this.state, id, Date.now());
+    if (snap) this._changed();
+    return snap;
+  }
+
+  undoPlayed(snap) {
+    const ok = L.undoPlayed(this.state, snap);
+    if (ok) this._changed();
+    return ok;
   }
 
   reject(id) {
