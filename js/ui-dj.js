@@ -23,6 +23,7 @@ let demoQrFor = '';
 let queueRendered = false;
 const openMenus = new Set();
 const seenIds = new Set();
+let unseen = 0;
 
 // ---------------------------------------------------------------------------
 // pomoćne
@@ -131,8 +132,18 @@ function scheduleRender() {
   else requestAnimationFrame(run);
 }
 
+const BASE_TITLE = DEMO ? 'Demo · DJ panel · DJ Želje' : 'DJ panel · DJ Želje';
+
+/** „(3) DJ panel”: posvete na čekanju + nove pesme dok je tab bio u pozadini. */
+function renderTitle(st) {
+  const pendingDed = st.active ? st.queue.filter((x) => x.ded && x.ded.status === 'pending').length : 0;
+  const n = pendingDed + unseen;
+  document.title = n ? `(${n}) ${BASE_TITLE}` : BASE_TITLE;
+}
+
 function renderAll() {
   const st = host.state;
+  renderTitle(st);
   $('#top-name').textContent = st.name || 'DJ Želje';
   $('#top-sub').textContent = DEMO ? 'DJ panel · demo' : 'DJ panel';
   show($('#setup'), !st.active);
@@ -243,12 +254,21 @@ function renderQueue(st) {
     let li = existing[item.id];
     if (!li || li.dataset.sig !== itemSignature(item)) {
       const isNew = queueRendered && !seenIds.has(item.id);
+      if (isNew && document.visibilityState === 'hidden') unseen += 1;
       const fresh = buildItem(item, isNew);
       if (li) ol.replaceChild(fresh, li);
       li = fresh;
     }
     seenIds.add(item.id);
     li.querySelector('.qpos').textContent = pad2(idx + 1);
+    const playBtn = li.querySelector('button[data-action="played"]');
+    if (idx === 0) {
+      playBtn.setAttribute('aria-keyshortcuts', 'Enter');
+      playBtn.title = 'Pušteno (Enter)';
+    } else {
+      playBtn.removeAttribute('aria-keyshortcuts');
+      playBtn.removeAttribute('title');
+    }
     keep.add(li);
     const at = ol.children[idx];
     if (at !== li) ol.insertBefore(li, at || null);
@@ -262,6 +282,7 @@ function renderControls(st) {
   const btn = $('#pause-btn');
   setButton(btn, st.paused ? 'play' : 'pause', st.paused ? 'Nastavi predloge' : 'Pauza');
   btn.setAttribute('aria-pressed', st.paused ? 'true' : 'false');
+  btn.title = st.paused ? 'Nastavi predloge (P)' : 'Pauza predloga (P)';
   const sel = $('#max-per-hour');
   if (document.activeElement !== sel) sel.value = String(st.settings.maxPerHour);
   const range = $('#cooldown');
@@ -391,6 +412,37 @@ function updateNameWarn() {
 // akcije
 // ---------------------------------------------------------------------------
 
+function playWithUndo(id) {
+  const snap = host.played(id);
+  if (!snap) return;
+  snackbar(`Pušteno: ${snap.item.artist} — ${snap.item.title}`, {
+    action: 'Poništi',
+    timeout: 5000,
+    onAction: () => {
+      if (host.undoPlayed(snap)) snackbar('Vraćeno na listu.');
+      else snackbar('Ne može da se vrati, posle nje je puštena druga pesma.', { tone: 'tone-err' });
+    },
+  });
+}
+
+/** Prečice za laptop: Enter = Pušteno za prvu pesmu, P = pauza predloga. */
+function onShortcut(e) {
+  if (!host || !host.state.active || e.defaultPrevented || e.repeat) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  if (t && t.closest && t.closest('input, textarea, select, button, a, summary, [contenteditable], .modal-overlay')) return;
+  if (document.querySelector('.modal-overlay:not([hidden])')) return;
+  if (e.key === 'Enter') {
+    const first = L.sortQueue(host.state.queue)[0];
+    if (!first) return;
+    e.preventDefault();
+    playWithUndo(first.id);
+  } else if (e.key === 'p' || e.key === 'P') {
+    e.preventDefault();
+    togglePause();
+  }
+}
+
 async function onQueueClick(e) {
   const btn = e.target.closest('button[data-action]');
   if (!btn) return;
@@ -398,7 +450,7 @@ async function onQueueClick(e) {
   const item = L.findItem(host.state, id);
   switch (btn.dataset.action) {
     case 'played':
-      if (item) host.played(id);
+      if (item) playWithUndo(id);
       break;
     case 'reject': {
       const snap = item ? host.reject(id) : null;
@@ -580,7 +632,13 @@ function wireControls() {
     setButton($('#demo-toggle'), demo.running ? 'pause' : 'play', demo.running ? 'Zaustavi goste' : 'Pusti goste');
   });
 
+  document.addEventListener('keydown', onShortcut);
+
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      unseen = 0;
+      if (host.state) renderTitle(host.state);
+    }
     if (document.visibilityState === 'visible' && host.active) {
       requestWakeLock();
       host.revive();
@@ -611,7 +669,6 @@ async function init() {
   wireControls();
 
   if (DEMO) {
-    document.title = 'Demo · DJ panel · DJ Želje';
     host.setName('Demo · Klub Ponoć · DJ Marko');
     host.generateCodes(20);
     startLive();

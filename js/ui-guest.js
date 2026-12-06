@@ -1,5 +1,5 @@
 // js/ui-guest.js — ekran za gosta (g.html?id=<peerId>&sto=<broj>).
-// Gost samo šalje ZAHTEVE. Ništa se ne menja lokalno pre potvrde DJ-a (hosta).
+// Gost samo šalje ZAHTEVE. Jedini izuzetak je glas: prikazuje se odmah, a vraća se ako DJ odbije.
 import { h, $, show, render, snackbar, icon } from './dom.js';
 import { createStore, randomId } from './storage.js';
 import { ClientNet, loadPeer } from './net.js';
@@ -37,7 +37,10 @@ let everState = false;
 let boostTarget = null;
 let ridCounter = 0;
 const pending = new Map();
-const pendingVotes = new Set();
+// Glasovi poslati DJ-u: id → { on, settled }. Prikazuju se odmah, dok ne stigne novo stanje.
+const optimistic = new Map();
+let searchResults = null;
+const reduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
 
 // ---------------------------------------------------------------------------
 
@@ -65,6 +68,26 @@ function toast(res) {
 
 function pad2(n) {
   return String(n).padStart(2, '0');
+}
+
+function buzz(pattern) {
+  try {
+    if (navigator.vibrate) navigator.vibrate(pattern);
+  } catch (e) {
+    /* vibracija nije dozvoljena */
+  }
+}
+
+/** Glas kako ga gost trenutno vidi (uključujući još nepotvrđen). */
+function voteView(it) {
+  const votes = me && Array.isArray(me.votes) ? me.votes : [];
+  const server = votes.indexOf(it.i) !== -1;
+  const o = optimistic.get(it.i);
+  if (!o) return { on: server, count: it.v };
+  let count = it.v;
+  if (o.on && !server) count += 1;
+  if (!o.on && server) count = Math.max(0, count - 1);
+  return { on: o.on, count };
 }
 
 // ---------------------------------------------------------------------------
@@ -185,10 +208,17 @@ function onMessage(d) {
       lastSeq = d.seq;
     }
     if (!d.s || typeof d.s !== 'object' || !Array.isArray(d.s.q)) return;
+    const prevMe = me;
+    const prevNp = pub && pub.np ? pub.np.i : null;
+    const hadState = everState;
     pub = d.s;
     if (d.me && typeof d.me === 'object') me = d.me;
+    for (const [id, o] of Array.from(optimistic)) {
+      if (o.settled || !pub.q.some((x) => x.i === id)) optimistic.delete(id);
+    }
     if (!pub.on) return;
     everState = true;
+    if (hadState) announceMine(prevMe, prevNp);
     show($('#notice'), false);
     show($('#main'), true);
     renderAll();
@@ -196,6 +226,17 @@ function onMessage(d) {
     const fn = pending.get(d.rid);
     if (fn) fn({ ok: !!d.ok, msg: typeof d.msg === 'string' ? d.msg : '' });
   }
+}
+
+/** Kad DJ pusti pesmu koju je gost predložio ili za nju glasao. */
+function announceMine(prevMe, prevNp) {
+  const np = pub.np;
+  if (!np || !np.i || np.i === prevNp || !prevMe) return;
+  const mine = Array.isArray(prevMe.mine) && prevMe.mine.indexOf(np.i) !== -1;
+  const voted = Array.isArray(prevMe.votes) && prevMe.votes.indexOf(np.i) !== -1;
+  if (!mine && !voted) return;
+  snackbar(mine ? `Sada svira tvoja pesma: ${np.t}` : `Sada svira pesma za koju si glasao: ${np.t}`, { timeout: 6000 });
+  buzz([70, 50, 70]);
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +254,7 @@ function renderAll() {
   renderQueue();
   renderLeader();
   renderLimits();
+  if (searchResults) renderResults();
   const off = !connected();
   for (const b of document.querySelectorAll('#main button')) {
     if (!b.dataset.pending) b.disabled = off;
@@ -223,7 +265,7 @@ function renderNow() {
   const np = pub.np;
   $('#now-box').classList.toggle('is-idle', !np);
   if (!np) {
-    render($('#now-playing'), h('p', { class: 'now-empty' }, 'Još ništa. Predloži prvu pesmu.'));
+    render($('#now-playing'), h('p', { class: 'now-empty' }, pub.q.length ? 'Još ništa nije pušteno.' : 'Još ništa. Predloži prvu pesmu.'));
     return;
   }
   render($('#now-playing'),
@@ -236,37 +278,79 @@ function renderNow() {
 
 function renderQueue() {
   const ol = $('#queue');
-  const votes = me && Array.isArray(me.votes) ? me.votes : [];
+  const mineIds = me && Array.isArray(me.mine) ? me.mine : [];
   $('#queue-count').textContent = `${pub.n || 0} / ${(pub.lim && pub.lim.max) || L.LIMITS.MAX_QUEUE}`;
   if (!pub.q.length) {
     render(ol, h('li', { class: 'empty' }, icon('record'), 'Lista je prazna. Budi prvi.'));
     return;
   }
+  const before = measure(ol);
   render(ol, pub.q.map((it, idx) => {
-    const mine = votes.indexOf(it.i) !== -1;
-    const isPending = pendingVotes.has(it.i);
+    const v = voteView(it);
+    const isMine = mineIds.indexOf(it.i) !== -1;
     const voteBtn = h('button', {
       class: 'btn btn-vote',
       type: 'button',
-      'aria-pressed': mine ? 'true' : 'false',
-      'aria-label': `${mine ? 'Povuci glas' : 'Glasaj'} za ${it.t} (${it.v} glasova)`,
-      dataset: { action: 'vote', id: it.i, on: mine ? '0' : '1', pending: isPending ? '1' : '' },
-      disabled: isPending,
-    }, icon('up'), h('span', { class: 'vote-count' }, String(it.v)));
+      'aria-pressed': v.on ? 'true' : 'false',
+      'aria-label': `${v.on ? 'Povuci glas' : 'Glasaj'} za ${it.t} (${v.count} ${plural(v.count, 'glas', 'glasa', 'glasova')})`,
+      dataset: { action: 'vote', id: it.i, on: v.on ? '0' : '1' },
+    }, icon('up'), h('span', { class: 'vote-count' }, String(v.count)));
     const boostBtn = it.b ? null : h('button', {
       class: 'btn btn-bolt',
       type: 'button',
       'aria-label': `Super Boost za ${it.t}`,
       dataset: { action: 'boost', id: it.i },
     }, icon('bolt'));
-    return h('li', { class: `qrow${it.b ? ' is-boost' : ''}` },
+    return h('li', { class: `qrow${it.b ? ' is-boost' : ''}${isMine ? ' is-mine' : ''}`, dataset: { id: it.i } },
       h('span', { class: 'qpos' }, pad2(idx + 1)),
       h('div', { class: 'song-text' },
         h('div', { class: 'song-title' }, String(it.t), it.b ? ' ' : '', it.b ? h('span', { class: 'badge badge-boost' }, 'Boost') : null),
-        h('div', { class: 'song-artist' }, String(it.a)),
+        h('div', { class: 'song-artist' }, String(it.a), isMine ? h('span', { class: 'tag tag-mine' }, 'tvoj predlog') : null),
         it.d ? h('div', { class: 'ded-line' }, String(it.d)) : null),
       h('div', { class: 'qrow-actions' }, boostBtn, voteBtn));
   }));
+  flip(ol, before);
+}
+
+/** Pozicije redova pre novog prikaza (za animaciju pomeranja). */
+function measure(ol) {
+  const out = new Map();
+  if (reduceMotion.matches || document.body.classList.contains('is-searching')) return out;
+  for (const li of ol.children) if (li.dataset && li.dataset.id) out.set(li.dataset.id, li.getBoundingClientRect().top);
+  return out;
+}
+
+/** Pesma koja promeni mesto klizne sa starog na novo, da gost vidi efekat glasa. */
+function flip(ol, before) {
+  if (!before.size) return;
+  for (const li of ol.children) {
+    const id = li.dataset && li.dataset.id;
+    if (!id || !before.has(id) || typeof li.animate !== 'function') continue;
+    const dy = before.get(id) - li.getBoundingClientRect().top;
+    if (Math.abs(dy) < 2) continue;
+    li.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 320, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' });
+    if (dy > 0) li.animate([{ backgroundColor: 'rgba(255, 90, 46, 0.14)' }, { backgroundColor: 'transparent' }], { duration: 900, easing: 'ease-out' });
+  }
+}
+
+let voteToken = 0;
+
+async function castVote(id, on) {
+  voteToken += 1;
+  const mark = { on, settled: false, token: voteToken };
+  optimistic.set(id, mark);
+  buzz(12);
+  renderAll();
+  const res = await request({ t: 'vote', id, on });
+  // Ako je gost u međuvremenu ponovo kliknuo, važi novija namera.
+  if (optimistic.get(id) !== mark) return;
+  if (res.ok) {
+    mark.settled = true;
+  } else {
+    optimistic.delete(id);
+    toast(res);
+  }
+  if (pub) renderAll();
 }
 
 function renderLeader() {
@@ -316,6 +400,7 @@ function setSearching(on) {
 
 function endSearch() {
   $('#search').value = '';
+  searchResults = null;
   liveSearch.reset();
   setSearching(false);
 }
@@ -338,18 +423,42 @@ const liveSearch = createLiveSearch((state, results) => {
     $('#manual').open = true;
   } else {
     st.textContent = '';
-    render(ul, results.map((song) =>
-      h('li', { class: 'result' },
-        coverEl(song.cover, song.artist),
-        h('div', { class: 'song-text' },
-          h('div', { class: 'song-title' }, song.title),
-          h('div', { class: 'song-artist' }, song.artist)),
-        h('div', { class: 'qrow-actions' },
-          h('button', { class: 'btn btn-small btn-bolt', type: 'button', 'aria-label': `Super Boost za ${song.title}`, onclick: () => openBoost({ song }, `${song.artist} — ${song.title}`) }, icon('bolt')),
-          h('button', { class: 'btn btn-small btn-ghost', type: 'button', onclick: (e) => propose(song, e.currentTarget) }, 'Predloži')))));
-    for (const b of ul.querySelectorAll('button')) b.disabled = !connected();
+    searchResults = results;
+    renderResults();
+    return;
   }
+  searchResults = null;
 });
+
+function renderResults() {
+  const ul = $('#results');
+  if (!searchResults) return;
+  const q = pub && Array.isArray(pub.q) ? pub.q : [];
+  render(ul, searchResults.map((song) => {
+    const m = L.queueMatch(q, song);
+    let actions;
+    if (m) {
+      const v = voteView(m.item);
+      actions = h('div', { class: 'qrow-actions' },
+        m.item.b ? null : h('button', { class: 'btn btn-small btn-bolt', type: 'button', 'aria-label': `Super Boost za ${m.item.t}`, onclick: () => openBoost({ id: m.item.i }, `${m.item.a} — ${m.item.t}`) }, icon('bolt')),
+        v.on
+          ? h('button', { class: 'btn btn-small btn-vote', type: 'button', 'aria-pressed': 'true', 'aria-label': `Povuci glas za ${m.item.t}`, onclick: () => castVote(m.item.i, false) }, icon('up'), h('span', { class: 'vote-count' }, String(v.count)))
+          : h('button', { class: 'btn btn-small btn-ghost', type: 'button', onclick: () => castVote(m.item.i, true) }, icon('up'), 'Glasaj'));
+    } else {
+      actions = h('div', { class: 'qrow-actions' },
+        h('button', { class: 'btn btn-small btn-bolt', type: 'button', 'aria-label': `Super Boost za ${song.title}`, onclick: () => openBoost({ song }, `${song.artist} — ${song.title}`) }, icon('bolt')),
+        h('button', { class: 'btn btn-small btn-ghost', type: 'button', onclick: (e) => propose(song, e.currentTarget) }, 'Predloži'));
+    }
+    return h('li', { class: `result${m ? ' is-queued' : ''}` },
+      coverEl(song.cover, song.artist),
+      h('div', { class: 'song-text' },
+        h('div', { class: 'song-title' }, song.title),
+        h('div', { class: 'song-artist' }, song.artist),
+        m ? h('div', { class: 'on-list' }, `Već je na listi, ${m.pos}. mesto`) : null),
+      actions);
+  }));
+  for (const b of ul.querySelectorAll('button')) b.disabled = !connected();
+}
 
 async function propose(song, btn) {
   const res = await busy(btn, () => request({ t: 'propose', song }));
@@ -482,15 +591,7 @@ function wire() {
       if (it) openBoost({ id }, `${it.a} — ${it.t}`);
       return;
     }
-    if (btn.dataset.action === 'vote') {
-      if (pendingVotes.has(id)) return;
-      pendingVotes.add(id);
-      renderAll();
-      const res = await request({ t: 'vote', id, on: btn.dataset.on === '1' });
-      pendingVotes.delete(id);
-      if (!res.ok) toast(res);
-      if (pub) renderAll();
-    }
+    if (btn.dataset.action === 'vote') castVote(id, btn.dataset.on === '1');
   });
   $('#boost-form').addEventListener('submit', sendBoost);
   $('#boost-cancel').addEventListener('click', closeBoost);

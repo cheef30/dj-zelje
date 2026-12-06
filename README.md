@@ -11,10 +11,10 @@ Ovo je MVP za pilot i demonstraciju: nema servera ni baze, sve radi kao statiča
 
 ## Šta sve ume
 
-- **Gosti** (telefon): pretraga pesama (Deezer), predlog, glas 👍 (može da se povuče), ručni unos ako pretraga ne nađe pesmu, takmičenje stolova.
+- **Gosti** (telefon): pretraga pesama (Deezer) koja odmah pokaže ako je pesma već na listi, predlog, glas (vidi se odmah i može da se povuče), oznaka „tvoj predlog”, obaveštenje i vibracija kad DJ pusti tvoju pesmu, ručni unos ako pretraga ne nađe pesmu, takmičenje stolova.
 - **Super Boost:** konobar naplati boost, ukuca ga na fiskalni račun i gostu da jednokratni kod. Gost unese kod i pesma skače na vrh, uz posvetu iz gotovih šablona („Za sto 5 🍻”, „Za slavljenika 🎂”…). Posveta ide na TV tek kad je DJ odobri. Aplikacija **ne obrađuje plaćanje**, samo proverava kodove.
-- **DJ panel:** lista po prioritetu (boost → broj glasova → ko je ranije predložio), krupna dugmad **Pušteno** i **Odbij** (sa „Poništi” 5 sekundi), pauza predloga, zabrana izvođača ili pesme do kraja večeri, podešavanje limita, statistika večeri i „sto večeri”.
-- **TV ekran:** šta svira, sledećih 5 pesama, tabela stolova, animacija odobrenih posveta i veliki QR kod „Skeniraj i predloži pesmu”.
+- **DJ panel:** lista po prioritetu (boost → broj glasova → ko je ranije predložio), krupna dugmad **Pušteno** i **Odbij** (oba sa „Poništi” 5 sekundi), prečice na tastaturi (`Enter` = Pušteno za prvu pesmu, `P` = pauza), broj novih pesama i posveta u nazivu taba, pauza predloga, zabrana izvođača ili pesme do kraja večeri, podešavanje limita, statistika večeri i „sto večeri”.
+- **TV ekran:** šta svira, sledećih 5 pesama, tabela stolova, kratko „Nova pesma na listi”, animacija odobrenih posveta i QR kod „Skeniraj i predloži pesmu” (preko pola ekrana dok je lista prazna).
 - **Štampa:** kartice sa QR kodovima za stolove (A6 ili 4 na A4) i listići sa boost kodovima za šank.
 - **Pravila:** najviše 2 predloga po telefonu na sat (podesivo), ista pesma ne može ponovo 60 minuta posle puštanja (podesivo 30–120), odbijena pesma ne može ponovo te večeri, najviše 40 pesama na listi, filter psovki (latinica, ćirilica, bez kvačica, zamene tipa `0→o`, `@→a`).
 

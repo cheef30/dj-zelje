@@ -18,6 +18,9 @@ let qrFor = '';
 const shown = new Set();
 const shoutQueue = [];
 let shouting = false;
+let lastAdded = null;
+let toastTimer = 0;
+let qrOk = true;
 
 function plural(n, one, few, many) {
   const n10 = n % 10;
@@ -108,15 +111,46 @@ function renderAll(first) {
   renderNow();
   renderNext();
   renderLeader();
+  renderEmpty();
   renderQr();
+  announceAdded(first);
   queueShouts(first);
+}
+
+/** Prazna lista → veliki QR na sredini (ako znamo link za goste). */
+function renderEmpty() {
+  const empty = !pub.q.length && !!hostId && qrOk;
+  const main = $('#app');
+  main.classList.toggle('is-empty', empty);
+  main.classList.toggle('no-now', !pub.np);
+  show($('#tv-empty'), empty);
+}
+
+/** Kratko „Nova pesma na listi” kad neko predloži pesmu. */
+function announceAdded(first) {
+  const la = pub.la && typeof pub.la === 'object' && typeof pub.la.i === 'string' ? pub.la : null;
+  const prev = lastAdded;
+  lastAdded = la ? la.i : null;
+  if (first || !la || la.i === prev) return;
+  const box = $('#tv-toast');
+  render(box,
+    icon('note'),
+    h('div', { class: 'tv-toast-body' },
+      h('div', { class: 'tv-toast-label' }, 'Nova pesma na listi'),
+      h('div', { class: 'tv-toast-song' }, String(la.t), h('span', null, ` — ${String(la.a)}`))));
+  // Ponovo pokreni animaciju i kad toast već stoji.
+  show(box, false);
+  void box.offsetWidth;
+  show(box, true);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => show(box, false), 5000);
 }
 
 function renderNow() {
   const np = pub.np;
   $('#tv-now-box').classList.toggle('is-idle', !np);
   if (!np) {
-    render($('#tv-now'), h('div', { class: 'np-title' }, 'Predloži prvu pesmu'));
+    render($('#tv-now'), h('div', { class: 'np-title' }, pub.q.length ? 'Uskoro kreće' : 'Predloži prvu pesmu'));
     return;
   }
   render($('#tv-now'),
@@ -170,9 +204,15 @@ function renderQr() {
   loadQr().then(
     () => {
       render($('#tv-qr'), qrSvg(link, { label: 'QR kod: skeniraj i predloži pesmu', margin: 2 }));
+      render($('#tv-empty-qr'), qrSvg(link, { label: 'QR kod: skeniraj i predloži prvu pesmu', margin: 2 }));
       show(box, true);
     },
-    () => show(box, false),
+    () => {
+      qrOk = false;
+      show(box, false);
+      $('#app').classList.remove('is-empty');
+      show($('#tv-empty'), false);
+    },
   );
 }
 

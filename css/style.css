@@ -766,6 +766,21 @@ input[type='range'] {
 }
 .result .cover { width: 44px; height: 44px; font-size: 20px; }
 .result .btn-bolt { min-height: 44px; }
+.result .btn-vote { flex-direction: row; gap: 6px; width: auto; min-height: 44px; padding: 0 14px; }
+.on-list {
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--signal);
+}
+.tag-mine {
+  display: inline-block;
+  margin-left: var(--s2);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--signal);
+}
 
 details > summary { list-style: none; }
 details > summary::-webkit-details-marker { display: none; }
@@ -1609,6 +1624,75 @@ details.more > summary {
   text-transform: uppercase;
 }
 .tv-qr-text span { display: block; color: #c2361a; }
+
+/* prazna lista: veliki QR umesto „Sledeće” */
+.tv.is-empty .tv-next-card,
+.tv.is-empty #tv-qr-box { display: none; }
+.tv.is-empty.no-now .tv-now { display: none; }
+.tv-empty {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2em;
+  padding: 1.4em;
+  background: var(--paper);
+  color: var(--bg);
+  border-radius: 0.2em;
+}
+.tv-empty .qr {
+  width: min(44vh, 20em);
+  height: min(44vh, 20em);
+  flex: none;
+}
+.tv-empty-text {
+  font-family: var(--f-display);
+  font-size: 4em;
+  font-weight: 900;
+  line-height: 0.9;
+  text-transform: uppercase;
+}
+.tv-empty-text span { display: block; color: #c2361a; }
+
+/* „Nova pesma na listi” */
+.tv-toast {
+  position: fixed;
+  left: 1.8em;
+  bottom: 1.6em;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 0.8em;
+  max-width: min(56vw, 34em);
+  padding: 0.7em 1.1em 0.7em 0.9em;
+  background: var(--bg-3);
+  border-left: 0.25em solid var(--signal);
+  border-radius: 0.15em;
+  box-shadow: 0 0.6em 2em rgba(0, 0, 0, 0.55);
+  animation: tv-toast-in var(--t-base) var(--ease-out);
+}
+.tv-toast .i { width: 1.4em; height: 1.4em; flex: none; color: var(--signal); }
+.tv-toast-body { min-width: 0; }
+.tv-toast-label {
+  font-size: 0.65em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.tv-toast-song {
+  font-size: 1.1em;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tv-toast-song span { color: var(--dim); font-weight: 500; }
+@keyframes tv-toast-in {
+  from { opacity: 0; transform: translateY(1em); }
+  to { opacity: 1; transform: none; }
+}
 
 .tv-big-msg {
   grid-column: 1 / -1;

@@ -149,7 +149,8 @@ await step('TV i 3 gosta se povezuju', async () => {
   for (let i = 1; i <= 3; i++) guests.push(await guestPage(hostId, i, `guest${i}`));
   for (const g of guests) await waitGuestConnected(g.page);
   await tv.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 45000 });
-  await tv.locator('#tv-qr svg.qr').waitFor({ timeout: 15000 });
+  // Prazna lista: veliki QR na sredini TV-a umesto „Sledeće”.
+  await tv.locator('#tv-empty-qr svg.qr').waitFor({ timeout: 15000 });
   await dj.locator('#status-text', { hasText: '3 gosta' }).waitFor({ timeout: 15000 });
   const tvText = await dj.locator('#status-text').innerText();
   assert(tvText.includes('TV'), `DJ status: ${tvText}`);
@@ -238,6 +239,17 @@ await step('Gost 1: pretraga (Deezer JSONP) i predlog', async () => {
   await snack(p, 'Predlog je poslat');
   await dj.locator('#queue li[data-id]', { hasText: title }).waitFor({ timeout: 5000 });
   guests[0].title = title;
+  // Gost vidi svoj predlog, TV javlja novu pesmu i vraća mali QR.
+  await p.locator('#queue li', { hasText: title }).locator('.tag-mine', { hasText: 'tvoj predlog' }).waitFor({ timeout: 5000 });
+  await tv.locator('#tv-toast', { hasText: 'Nova pesma na listi' }).waitFor({ timeout: 8000 });
+  await tv.locator('#tv-qr svg.qr').waitFor({ timeout: 5000 });
+  assert(!(await tv.locator('#tv-empty').isVisible()), 'veliki QR ostao uz punu listu');
+  // Drugi gost u pretrazi vidi da je pesma već na listi.
+  const p3 = guests[2].page;
+  await p3.locator('#search').fill('ceca lepi grome');
+  await p3.locator('#results li.is-queued .on-list', { hasText: 'Već je na listi' }).first().waitFor({ timeout: 15000 });
+  await p3.locator('#results li.is-queued').first().locator('button', { hasText: 'Glasaj' }).waitFor();
+  await p3.locator('#search-clear').click();
 });
 
 await step('Pretraga bez kvačica nalazi domaće izvođače', async () => {
@@ -305,6 +317,7 @@ await step('Boost: pogrešan kod, ispravan kod sa posvetom, iskorišćen kod', a
   await top.locator('.badge-boost').waitFor({ timeout: 5000 });
   assert((await top.locator('.song-title').innerText()).includes('Lutka'), 'boostovana pesma nije prva');
   await top.locator('.dj-ded', { hasText: 'Za sto 3 🍻' }).waitFor();
+  assert((await dj.title()).startsWith('(1) '), `naslov taba: ${await dj.title()}`);
   // Isti kod ponovo (od drugog gosta).
   const p1 = guests[0].page;
   await p1.locator('#queue li', { hasText: guests[0].title }).locator('button[data-action=boost]').click();
@@ -325,12 +338,22 @@ await step('DJ odobrava posvetu → animacija na TV-u', async () => {
   await tv.locator('#tv-shout .tv-shout-text', { hasText: 'Za sto 3 🍻' }).waitFor();
   await tv.screenshot({ path: `${SHOTS}/tv-dedication.png` });
   await guests[0].page.locator('#queue .ded-line', { hasText: 'Za sto 3 🍻' }).waitFor({ timeout: 5000 });
+  await dj.waitForFunction(() => !document.title.startsWith('('), null, { timeout: 5000 });
 });
 
 await step('DJ: Pušteno → Sada svira, istorija i bodovi stolova', async () => {
   await dj.screenshot({ path: `${SHOTS}/dj-panel.png`, fullPage: true });
   await dj.locator('#queue li[data-id]').first().locator('button[data-action=played]').click();
+  // Pogrešan klik → Poništi vraća pesmu na listu.
+  await dj.locator('.snackbar', { hasText: 'Pušteno:' }).locator('button', { hasText: 'Poništi' }).click();
+  await dj.locator('#queue li[data-id]').first().filter({ hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 5000 });
+  await dj.locator('#now-playing', { hasText: 'Još ništa nije pušteno' }).waitFor({ timeout: 5000 });
+  // Prečica: Enter pušta prvu pesmu.
+  await dj.evaluate(() => document.activeElement && document.activeElement.blur());
+  await dj.keyboard.press('Enter');
   await dj.locator('#now-playing', { hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 5000 });
+  await snack(guests[1].page, 'Sada svira tvoja pesma');
+  await snack(guests[2].page, 'Sada svira pesma za koju si glasao');
   for (const g of guests) await g.page.locator('#now-playing', { hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 5000 });
   await tv.locator('#tv-now', { hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 8000 });
   // Predlagač (sto 2) +2, glasači: sto 3 (duplikat-glas i boost su isti gost) +1.
@@ -356,7 +379,9 @@ await step('Limit predloga: 2 na sat, jasna poruka koliko se čeka', async () =>
 });
 
 await step('Pauza: predlozi ne, glasanje da', async () => {
-  await dj.locator('#pause-btn').click();
+  await dj.evaluate(() => document.activeElement && document.activeElement.blur());
+  await dj.keyboard.press('p');
+  await dj.locator('#pause-btn[aria-pressed=true]').waitFor({ timeout: 5000 });
   const p = guests[2].page;
   await p.locator('#paused-banner').waitFor({ state: 'visible', timeout: 5000 });
   await p.locator('#manual-artist').fill('Zana');

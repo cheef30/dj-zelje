@@ -36,6 +36,10 @@
         <h2>Sledeće</h2>
         <ol class="list tv-list" id="tv-next"></ol>
       </div>
+      <div class="tv-empty" id="tv-empty" hidden>
+        <div id="tv-empty-qr"></div>
+        <div class="tv-empty-text">Skeniraj<span>i predloži prvu pesmu</span></div>
+      </div>
     </section>
 
     <aside class="tv-side" id="tv-side">
@@ -49,6 +53,7 @@
       </div>
     </aside>
   </main>
+  <div class="tv-toast" id="tv-toast" role="status" aria-live="polite" hidden></div>
   <div class="tv-shout" id="tv-shout" hidden aria-live="assertive">
     <div class="tv-shout-inner" id="tv-shout-inner"></div>
   </div>
