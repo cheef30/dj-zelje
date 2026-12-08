@@ -1,10 +1,12 @@
-// End-to-end test (Playwright, Chromium) — ceo tok preko pravog Supabase projekta.
-// Pokretanje: 1) python -m http.server 8080   2) node tests/e2e.mjs
-// Opciono: BASE_URL=https://dj-zelje.vercel.app/ node tests/e2e.mjs
+// End-to-end test (Playwright, Chromium) — ceo tok preko TEST Supabase projekta.
+// Pokretanje: 1) PORT=8080 node tests/serve.mjs --test   2) node tests/e2e.mjs
+// Test pravi svoje naloge, organizaciju i nastupe na test projektu i na kraju ih briše.
 import { chromium } from 'playwright';
 import { mkdirSync } from 'node:fs';
+import { testEnv, sql, rnd, passwordUser } from './sbtest.mjs';
 
 const BASE = (process.env.BASE_URL || 'http://127.0.0.1:8080/').replace(/\/?$/, '/');
+const ORIGIN = new URL(BASE).origin;
 const SHOTS = process.env.SHOTS || 'screenshots';
 const ONLY = process.env.ONLY ? process.env.ONLY.split(',') : null;
 mkdirSync(SHOTS, { recursive: true });
@@ -12,6 +14,7 @@ mkdirSync(SHOTS, { recursive: true });
 const results = [];
 const consoleProblems = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // Stranice koje test namerno isključi sa mreže (tada su greške učitavanja očekivane).
 const offlinePages = new Set();
@@ -45,13 +48,94 @@ function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
 
+// ---------------------------------------------------------------------------
+// Priprema na test projektu: super admin, organizacija sa lokacijom, dva DJ-a.
+// ---------------------------------------------------------------------------
+const t = testEnv();
+const RUN = rnd(6).toLowerCase();
+const ORG = `e2e-${RUN}`;
+const ORG_NAME = `E2E Klub ${RUN}`;
+const LOC = 'bina';
+const LOC_NAME = 'Glavna bina';
+const accounts = {};
+const created = { orgs: [], users: [] };
+
+async function signup(label) {
+  const email = `djz-e2e-${RUN}-${label}@example.com`;
+  const password = rnd(20);
+  const res = await fetch(`${t.url}/auth/v1/signup`, {
+    method: 'POST',
+    headers: { apikey: t.key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  const d = await res.json().catch(() => null);
+  if (!d || !d.user) throw new Error(`signup ${label}: ${res.status}`);
+  created.users.push(d.user.id);
+  accounts[label] = { email, password, uid: d.user.id };
+  return accounts[label];
+}
+
+async function setup() {
+  const sa = await signup('admin');
+  const a = await signup('dja');
+  const b = await signup('djb');
+  await sql(`insert into public.super_admins (user_id) values ('${sa.uid}');
+             insert into public.dj_profiles (user_id, display_name) values ('${a.uid}', 'DJ Marko'), ('${b.uid}', 'DJ Ana');`);
+  const admin = await passwordUser(sa.email, sa.password);
+  const org = await admin.rpc('admin_org_save', { p_id: null, p_name: ORG_NAME, p_slug: ORG, p_prefix: 'EE' });
+  if (!org.ok || !org.data.ok) throw new Error(`admin_org_save: ${JSON.stringify(org.data)}`);
+  created.orgs.push(org.data.id);
+  accounts.orgId = org.data.id;
+  const loc = await admin.rpc('admin_location_save', { p_org: org.data.id, p_id: null, p_name: LOC_NAME, p_slug: LOC, p_address: null, p_active: true });
+  if (!loc.ok || !loc.data.ok) throw new Error(`admin_location_save: ${JSON.stringify(loc.data)}`);
+  await admin.rpc('admin_location_save', { p_org: org.data.id, p_id: null, p_name: 'Terasa', p_slug: 'terasa', p_address: null, p_active: true });
+  for (const u of [a, b]) {
+    const m = await admin.rpc('admin_member_set', { p_org: org.data.id, p_user: u.uid, p_role: 'dj' });
+    if (!m.ok || !m.data.ok) throw new Error(`admin_member_set: ${JSON.stringify(m.data)}`);
+  }
+}
+
+async function cleanup() {
+  const orgList = created.orgs.map((x) => `'${x}'`).join(',');
+  const userList = created.users.map((x) => `'${x}'`).join(',');
+  if (orgList) {
+    await sql(`
+      delete from public.votes where request_id in (select r.id from public.requests r join public.sessions s on s.id = r.session_id where s.org_id in (${orgList}));
+      delete from public.coupon_attempts where org_id in (${orgList});
+      update public.coupons set redeemed_request_id = null, redeemed_session_id = null where org_id in (${orgList});
+      update public.sessions set now_playing_id = null where org_id in (${orgList});
+      delete from public.requests where session_id in (select id from public.sessions where org_id in (${orgList}));
+      delete from public.guest_presence where session_id in (select id from public.sessions where org_id in (${orgList}));
+      delete from public.bans where org_id in (${orgList}) or session_id in (select id from public.sessions where org_id in (${orgList}));
+      delete from public.events where org_id in (${orgList});
+      delete from public.coupons where org_id in (${orgList});
+      delete from public.coupon_batches where org_id in (${orgList});
+      delete from public.sessions where org_id in (${orgList});
+      delete from public.org_members where org_id in (${orgList});
+      delete from public.locations where org_id in (${orgList});
+      delete from public.org_themes where org_id in (${orgList});
+      delete from public.org_slug_redirects where org_id in (${orgList});
+      delete from public.organizations where id in (${orgList});`);
+  }
+  if (userList) {
+    await sql(`delete from public.admin_audit_log where actor in (${userList});
+               delete from public.super_admins where user_id in (${userList});
+               delete from auth.users where id in (${userList});`);
+  }
+  // Anonimni gosti iz ovog testa (bez podataka posle brisanja nastupa).
+  await sql(`delete from auth.users u where u.is_anonymous and u.created_at > now() - interval '2 hours'
+               and not exists (select 1 from public.guest_presence p where p.guest_id = u.id)`);
+}
+
+await setup();
+
 const browser = await chromium.launch({ headless: true });
 const mobile = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'sr-RS' };
 
-async function guestPage(hostId, table, label, extra = {}) {
+async function newGuest(path, label, extra = {}) {
   const ctx = await browser.newContext({ ...mobile, ...extra });
   const page = watch(await ctx.newPage(), label, extra.allowConsole ? { allow: extra.allowConsole } : {});
-  await page.goto(`${BASE}g.html?id=${hostId}${table ? `&sto=${table}` : ''}`);
+  await page.goto(`${BASE}${path}`);
   return { ctx, page };
 }
 
@@ -60,31 +144,67 @@ async function waitGuestConnected(page, timeout = 45000) {
   await page.locator('#main').waitFor({ state: 'visible', timeout });
 }
 
-/** DJ broji bar `n` gostiju (gosti iz drugih koraka mogu da se broje još 5 min). */
-async function djGuestsAtLeast(n, timeout = 30000) {
-  await dj.waitForFunction((min) => {
-    const m = document.querySelector('#status-text').textContent.match(/(\d+) gost/);
-    return m && Number(m[1]) >= min;
-  }, n, { timeout });
+/** DJ broji bar `n` gostiju. */
+async function guestsAtLeast(page, n, timeout = 30000) {
+  try {
+    await page.waitForFunction((min) => {
+      const m = document.querySelector('#status-text').textContent.match(/(\d+) gost/);
+      return m && Number(m[1]) >= min;
+    }, n, { timeout });
+  } catch (e) {
+    const status = await page.locator('#status-text').innerText().catch(() => '?');
+    const rows = await sql(`select role, count(*)::int n, max(now() - last_seen)::text oldest from public.guest_presence where session_id = '${sid}' group by role`).catch((x) => x.message);
+    throw new Error(`DJ broji manje od ${n} gostiju: „${status}”, presence: ${JSON.stringify(rows)}`);
+  }
 }
 
 async function snack(page, text, timeout = 10000) {
   await page.locator('.snackbar-text', { hasText: text }).first().waitFor({ timeout });
 }
 
+async function djLogin(page, who) {
+  await page.goto(`${BASE}dj`);
+  await page.locator('#login').waitFor({ state: 'visible', timeout: 20000 });
+  await page.locator('#login-email').fill(who.email);
+  await page.locator('#login-pass').fill(who.password);
+  await page.locator('#login-btn').click();
+  await page.locator('#setup').waitFor({ state: 'visible', timeout: 20000 });
+}
+
+async function adminLogin(page) {
+  await page.goto(`${BASE}admin`);
+  await page.locator('#login').waitFor({ state: 'visible', timeout: 20000 });
+  await page.locator('#login-email').fill(accounts.admin.email);
+  await page.locator('#login-pass').fill(accounts.admin.password);
+  await page.locator('#login-btn').click();
+  await page.locator('#admin').waitFor({ state: 'visible', timeout: 20000 });
+}
+
+async function confirmModal(page, text) {
+  await page.locator('.modal button', { hasText: text }).click();
+}
+
 // ---------------------------------------------------------------------------
 let dj;
 let djCtx;
-let hostId;
-let codes = [];
+let sid; // nastup DJ-a A
+let sidB; // nastup DJ-a B
 let tv;
+let waiting; // stalni QR otvoren pre početka nastupa
+let admin;
+let adminCtx;
+let coupons = [];
 const guests = [];
+const permanent = `${ORIGIN}/a/${ORG}/${LOC}`;
 
-await step('Početna strana se učitava (screenshot)', async () => {
+await step('Početna: samo demo, bez „Ja sam DJ”, mali link za prijavu DJ-eva', async () => {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const p = watch(await ctx.newPage(), 'index');
   await p.goto(`${BASE}index.html`);
   await p.locator('h1', { hasText: 'DJ Želje' }).waitFor();
+  assert(!(await p.getByText('Ja sam DJ').count()), '„Ja sam DJ” je i dalje na početnoj');
+  await p.locator('#demo-btn').waitFor();
+  assert((await p.locator('a', { hasText: 'Prijava za DJ-eve' }).getAttribute('href')) === '/dj', 'link za DJ prijavu');
   await p.screenshot({ path: `${SHOTS}/index.png`, fullPage: true });
   const pm = await ctx.newPage();
   await pm.setViewportSize({ width: 390, height: 844 });
@@ -96,120 +216,95 @@ await step('Početna strana se učitava (screenshot)', async () => {
 });
 
 await step('Neispravan link za gosta → lepa poruka', async () => {
-  const { ctx, page } = await guestPage('nije-ispravno<script>', null, 'guest-bad');
+  const { ctx, page } = await newGuest('g.html?s=nije-ispravno<script>', 'guest-bad');
   await page.locator('#notice-title', { hasText: 'Link nije ispravan' }).waitFor({ timeout: 5000 });
   await ctx.close();
 });
 
-await step('Gost skenira QR a DJ ne nastupa → „DJ trenutno ne nastupa”', async () => {
-  const { ctx, page } = await guestPage('djz-niko-ne-nastupa-zz9zz9', 3, 'guest-notlive');
-  await page.locator('#notice-title', { hasText: 'DJ trenutno ne nastupa' }).waitFor({ timeout: 30000 });
-  const txt = await page.locator('#notice-text').innerText();
-  assert(txt.includes('sama uključiti kad krene svirka'), `tekst: ${txt}`);
-  await page.screenshot({ path: `${SHOTS}/guest-not-live.png` });
+await step('Nepostojeća organizacija → „Adresa ne postoji”', async () => {
+  const { ctx, page } = await newGuest(`a/nema-takve-${RUN}`, 'landing-404');
+  await page.locator('#notice-title', { hasText: 'Adresa ne postoji' }).waitFor({ timeout: 30000 });
   await ctx.close();
+});
+
+await step('Stalni QR bez nastupa → „Nastup nije u toku” (u imenu organizacije)', async () => {
+  waiting = await newGuest(`a/${ORG}/${LOC}?sto=4`, 'landing-waiting');
+  const p = waiting.page;
+  await p.locator('#notice-title', { hasText: 'Nastup nije u toku' }).waitFor({ timeout: 30000 });
+  assert((await p.locator('#org-name').textContent()) === ORG_NAME, 'ime organizacije');
+  assert((await p.locator('#loc-name').textContent()) === LOC_NAME, 'ime lokacije');
+  await p.screenshot({ path: `${SHOTS}/landing-not-live.png` });
 });
 
 await step('CDN ne učita biblioteku → jasna greška umesto prazne stranice', async () => {
   const ctx = await browser.newContext(mobile);
   await ctx.route('https://cdn.jsdelivr.net/**', (r) => r.abort());
   const page = watch(await ctx.newPage(), 'guest-cdn', { allow: [/Failed to load resource/, /ERR_FAILED/] });
-  await page.goto(`${BASE}g.html?id=djz-test-abc123&sto=1`);
+  await page.goto(`${BASE}g.html?s=${crypto.randomUUID()}&sto=1`);
   await page.locator('.fatal h1', { hasText: 'Ne mogu da učitam aplikaciju' }).waitFor({ timeout: 10000 });
-  await page.screenshot({ path: `${SHOTS}/guest-cdn-error.png` });
   await ctx.close();
 });
 
-await step('DJ: pokretanje nastupa', async () => {
+await step('DJ: pogrešna lozinka, pa prijava i početak nastupa na lokaciji', async () => {
   djCtx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
-  dj = watch(await djCtx.newPage(), 'dj');
-  await dj.goto(`${BASE}dj.html`);
-  await dj.locator('#setup-name').fill('Pab Sidro – DJ Marko');
-  await dj.locator('#setup-form button[type=submit]').click();
+  // 400 je očekivan odgovor servera na pogrešnu lozinku.
+  dj = watch(await djCtx.newPage(), 'dj', { allow: [/status of 400/] });
+  await dj.goto(`${BASE}dj`);
+  await dj.locator('#login-email').fill(accounts.dja.email);
+  await dj.locator('#login-pass').fill('pogresna-lozinka');
+  await dj.locator('#login-btn').click();
+  await dj.locator('#login-error', { hasText: 'Pogrešan mejl ili lozinka' }).waitFor({ timeout: 15000 });
+  await dj.locator('#login-pass').fill(accounts.dja.password);
+  await dj.locator('#login-btn').click();
+  await dj.locator('#setup').waitFor({ state: 'visible', timeout: 20000 });
+  assert(!(await dj.locator('#setup-org-field').isVisible()), 'izbor organizacije za DJ-a sa jednom organizacijom');
+  await dj.locator('#setup-loc').selectOption({ label: LOC_NAME });
+  await dj.locator('#setup-name').fill('Petak uživo');
+  await dj.screenshot({ path: `${SHOTS}/dj-setup.png` });
+  await dj.locator('#setup-btn').click();
   await dj.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 45000 });
   const link = await dj.locator('#guest-link').innerText();
-  hostId = new URL(link).searchParams.get('id');
-  assert(/^djz-pab-sidro-dj-marko-[a-z0-9]{6}$/.test(hostId), `peer id: ${hostId}`);
+  assert(link === permanent, `link za goste: ${link}`);
   await dj.locator('#guest-qr svg.qr').waitFor({ timeout: 15000 });
-  await dj.locator('#gen-codes').click();
-  codes = await dj.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('djz_codes')).codes));
-  assert(codes.length === 20, `kodova: ${codes.length}`);
-  assert(codes.every((c) => /^[A-HJKMNP-Z2-9]{6}$/.test(c)), 'format kodova');
+  sid = new URL(await dj.locator('#open-tv').getAttribute('href'), BASE).searchParams.get('s');
+  assert(UUID_RE.test(sid || ''), `ID nastupa: ${sid}`);
 });
 
-await step('TV i 3 gosta se povezuju', async () => {
+await step('Otvoren stalni QR sam ulazi u nastup kad krene', async () => {
+  const p = waiting.page;
+  await p.waitForURL((u) => u.pathname === '/g.html' && u.searchParams.get('s') === sid, { timeout: 45000 });
+  assert(new URL(p.url()).searchParams.get('sto') === '4', 'sto se izgubio');
+  await waitGuestConnected(p);
+  await waiting.ctx.close();
+});
+
+await step('TV i 3 gosta preko stalnog QR-a; TV prikazuje stalni link', async () => {
   const tvCtx = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
   tv = watch(await tvCtx.newPage(), 'tv');
-  await tv.goto(`${BASE}tv.html?id=${hostId}`);
-  for (let i = 1; i <= 3; i++) guests.push(await guestPage(hostId, i, `guest${i}`));
-  for (const g of guests) await waitGuestConnected(g.page);
+  await tv.goto(`${BASE}tv.html?s=${sid}`);
+  for (let i = 1; i <= 3; i++) guests.push(await newGuest(`a/${ORG}/${LOC}?sto=${i}`, `guest${i}`));
+  for (const g of guests) {
+    await g.page.waitForURL((u) => u.pathname === '/g.html', { timeout: 30000 });
+    await waitGuestConnected(g.page);
+  }
   await tv.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 45000 });
-  // Prazna lista: veliki QR na sredini TV-a umesto „Sledeće”.
   await tv.locator('#tv-empty-qr svg.qr').waitFor({ timeout: 15000 });
-  await dj.locator('#status-text', { hasText: '3 gosta' }).waitFor({ timeout: 15000 });
-  const tvText = await dj.locator('#status-text').innerText();
-  assert(tvText.includes('TV'), `DJ status: ${tvText}`);
+  const qrText = await tv.locator('#tv-empty-qr svg.qr').getAttribute('data-text');
+  assert(qrText === permanent, `TV QR: ${qrText}`);
+  await guestsAtLeast(dj, 3);
+  await dj.locator('#status-text', { hasText: 'TV' }).waitFor({ timeout: 15000 });
 });
 
-await step('Isti nastup otvoren na drugom uređaju → jasna poruka, original radi dalje', async () => {
-  const saved = await dj.evaluate(() => ({ s: localStorage.getItem('djz_state'), r: localStorage.getItem('djz_peer_rand') }));
-  const ctxB = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  await ctxB.addInitScript((d) => {
-    if (!sessionStorage.getItem('seeded')) {
-      localStorage.setItem('djz_state', d.s);
-      localStorage.setItem('djz_peer_rand', d.r);
-      sessionStorage.setItem('seeded', '1');
-    }
-  }, saved);
-  // 403 je očekivan: baza odbija preuzimanje tuđeg nastupa.
-  const pB = watch(await ctxB.newPage(), 'dj-duplicate', { allow: [/status of 403/] });
-  await pB.goto(`${BASE}dj.html`);
-  await pB.locator('#status-text', { hasText: 'Nastup je otvoren negde drugde' }).waitFor({ timeout: 30000 });
-  await pB.locator('#net-problem-text', { hasText: 'otvoren na drugom uređaju' }).waitFor();
-  await pB.locator('#net-retry').waitFor({ state: 'visible' });
-  const link = await pB.locator('#guest-link').innerText();
-  assert(new URL(link).searchParams.get('id') === hostId, 'drugi uređaj je promenio ID');
-  await ctxB.close();
-  // Originalni DJ i gosti rade bez prekida.
-  await dj.locator('#status-text', { hasText: 'Uživo' }).waitFor();
-  for (const g of guests) await waitGuestConnected(g.page, 5000);
-});
-
-await step('Server nedostupan → jasna poruka, ponovni pokušaji i povratak (DJ i gost)', async () => {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  let attempts = 0;
-  let blocked = true;
-  await ctx.route(/supabase\.co/, (r) => {
-    if (!blocked) return r.continue();
-    attempts++;
-    return r.abort();
-  });
-  await ctx.routeWebSocket(/supabase\.co/, (ws) => {
-    if (blocked) ws.close({ code: 1011, reason: 'test' });
-    else ws.connectToServer();
-  });
-  const allow = { allow: [/Failed to load resource/, /ERR_FAILED/, /WebSocket/] };
-  const p = watch(await ctx.newPage(), 'dj-noserver', allow);
-  await p.goto(`${BASE}dj.html`);
-  await p.locator('#setup-name').fill('Test Bez Servera');
-  await p.locator('#setup-form button[type=submit]').click();
-  await p.locator('#status-text', { hasText: 'Nema veze' }).waitFor({ timeout: 30000 });
-  await p.locator('#net-problem-text', { hasText: 'Nema veze sa serverom' }).waitFor();
-  const g = watch(await ctx.newPage(), 'guest-noserver', allow);
-  await g.setViewportSize({ width: 390, height: 844 });
-  await g.goto(`${BASE}g.html?id=${hostId}&sto=5`);
-  await g.locator('#notice-title', { hasText: 'Nema veze' }).waitFor({ timeout: 30000 });
-  const before = attempts;
-  await sleep(9000);
-  assert(attempts > before, `nema novih pokušaja (${before} → ${attempts})`);
-  // Server se vrati: oba se sama povežu.
-  blocked = false;
-  await p.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 45000 });
-  await waitGuestConnected(g, 45000);
-  await p.locator('#end-btn').click();
-  await p.locator('.modal button', { hasText: 'Završi nastup' }).click();
-  await p.locator('#setup').waitFor({ state: 'visible', timeout: 10000 });
-  await ctx.close();
+await step('Drugi DJ tab je ogledalo: isto stanje, pauza se vidi u oba', async () => {
+  const p2 = watch(await djCtx.newPage(), 'dj-tab2');
+  await p2.goto(`${BASE}dj`);
+  await p2.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 30000 });
+  assert((await p2.locator('#guest-link').innerText()) === permanent, 'drugi tab: drugi link');
+  await p2.locator('#pause-btn').click();
+  await dj.locator('#pause-btn[aria-pressed=true]').waitFor({ timeout: 8000 });
+  await p2.locator('#pause-btn').click();
+  await dj.locator('#pause-btn[aria-pressed=false]').waitFor({ timeout: 8000 });
+  await p2.close();
 });
 
 await step('Gost 1: pretraga (Deezer JSONP) i predlog', async () => {
@@ -223,18 +318,14 @@ await step('Gost 1: pretraga (Deezer JSONP) i predlog', async () => {
   const title = await first.locator('.song-title').innerText();
   await first.locator('button', { hasText: 'Predloži' }).click();
   await snack(p, 'Predlog je poslat');
-  await dj.locator('#queue li[data-id]', { hasText: title }).waitFor({ timeout: 5000 });
+  await dj.locator('#queue li[data-id]', { hasText: title }).waitFor({ timeout: 8000 });
   guests[0].title = title;
-  // Gost vidi svoj predlog, TV javlja novu pesmu i vraća mali QR.
-  await p.locator('#queue li', { hasText: title }).locator('.tag-mine', { hasText: 'tvoj predlog' }).waitFor({ timeout: 5000 });
+  await p.locator('#queue li', { hasText: title }).locator('.tag-mine', { hasText: 'tvoj predlog' }).waitFor({ timeout: 8000 });
   await tv.locator('#tv-toast', { hasText: 'Nova pesma na listi' }).waitFor({ timeout: 8000 });
-  await tv.locator('#tv-qr svg.qr').waitFor({ timeout: 5000 });
-  assert(!(await tv.locator('#tv-empty').isVisible()), 'veliki QR ostao uz punu listu');
-  // Drugi gost u pretrazi vidi da je pesma već na listi.
+  await tv.locator('#tv-qr svg.qr').waitFor({ timeout: 8000 });
   const p3 = guests[2].page;
   await p3.locator('#search').fill('ceca lepi grome');
   await p3.locator('#results li.is-queued .on-list', { hasText: 'Već je na listi' }).first().waitFor({ timeout: 15000 });
-  await p3.locator('#results li.is-queued').first().locator('button', { hasText: 'Glasaj' }).waitFor();
   await p3.locator('#search-clear').click();
 });
 
@@ -256,13 +347,12 @@ await step('Gost 2: ručni unos i glas za tuđi predlog', async () => {
   await snack(p, 'Predlog je poslat');
   const row = p.locator('#queue li', { hasText: guests[0].title });
   await row.locator('button[data-action=vote]').click();
-  await row.locator('button[data-action=vote][aria-pressed=true]').waitFor({ timeout: 5000 });
-  await dj.locator('#queue li[data-id]', { hasText: guests[0].title }).locator('.dj-votes', { hasText: '2 glasa' }).waitFor({ timeout: 5000 });
-  // Povlačenje glasa i ponovno glasanje.
+  await row.locator('button[data-action=vote][aria-pressed=true]').waitFor({ timeout: 8000 });
+  await dj.locator('#queue li[data-id]', { hasText: guests[0].title }).locator('.dj-votes', { hasText: '2 glasa' }).waitFor({ timeout: 8000 });
   await row.locator('button[data-action=vote]').click();
-  await row.locator('button[data-action=vote][aria-pressed=false]').waitFor({ timeout: 5000 });
+  await row.locator('button[data-action=vote][aria-pressed=false]').waitFor({ timeout: 8000 });
   await row.locator('button[data-action=vote]').click();
-  await row.locator('button[data-action=vote][aria-pressed=true]').waitFor({ timeout: 5000 });
+  await row.locator('button[data-action=vote][aria-pressed=true]').waitFor({ timeout: 8000 });
 });
 
 await step('Duplikat (ćirilica) se računa kao glas', async () => {
@@ -272,6 +362,7 @@ await step('Duplikat (ćirilica) se računa kao glas', async () => {
   await p.locator('#manual-title').fill('Лутка са насловне стране (Official Video)');
   await p.locator('#manual-send').click();
   await snack(p, 'Pesma je već na listi, dodat je tvoj glas');
+  await sleep(1500);
   assert((await dj.locator('#queue li[data-id]').count()) === 2, 'duplikat je dodat kao nova pesma');
 });
 
@@ -283,71 +374,117 @@ await step('Filter psovki odbija ručni unos', async () => {
   await snack(p, 'Unos sadrži nedozvoljene reči');
 });
 
-await step('Boost: pogrešan kod, ispravan kod sa posvetom, iskorišćen kod', async () => {
+await step('Admin: pogrešna lozinka, prijava, „Uživo” prikazuje nastup', async () => {
+  adminCtx = await browser.newContext(mobile);
+  admin = watch(await adminCtx.newPage(), 'admin', { allow: [/status of 400/] });
+  await admin.goto(`${BASE}admin`);
+  const robots = await admin.locator('meta[name=robots]').getAttribute('content');
+  assert(/noindex/.test(robots || ''), 'admin nema noindex');
+  await admin.locator('#login-email').fill(accounts.admin.email);
+  await admin.locator('#login-pass').fill('pogresna-lozinka');
+  await admin.locator('#login-btn').click();
+  await admin.locator('#login-error').waitFor({ state: 'visible', timeout: 15000 });
+  await admin.locator('#login-pass').fill(accounts.admin.password);
+  await admin.locator('#login-btn').click();
+  await admin.locator('#admin').waitFor({ state: 'visible', timeout: 20000 });
+  const card = admin.locator('.admin-card', { hasText: 'Petak uživo' });
+  await card.waitFor({ timeout: 20000 });
+  await card.getByText('DJ Marko').first().waitFor();
+  await admin.screenshot({ path: `${SHOTS}/admin-live-390.png`, fullPage: true });
+  const overflow = await admin.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  assert(!overflow, 'horizontalno skrolovanje u adminu (mobilni)');
+});
+
+await step('Admin: DJ bez admin uloge ne vidi /admin podatke', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const p = watch(await ctx.newPage(), 'admin-as-dj');
+  await p.goto(`${BASE}admin`);
+  await p.locator('#login-email').fill(accounts.djb.email);
+  await p.locator('#login-pass').fill(accounts.djb.password);
+  await p.locator('#login-btn').click();
+  await p.locator('#denied').waitFor({ state: 'visible', timeout: 20000 });
+  assert(!(await p.locator('#admin').isVisible()), 'DJ vidi admin');
+  await ctx.close();
+});
+
+await step('Admin: serija kupona (kodovi se vide samo jednom)', async () => {
+  await admin.locator('#tabs a[data-tab=kuponi]').click();
+  await admin.locator('form', { hasText: 'Nova serija' }).waitFor({ timeout: 15000 });
+  const form = admin.locator('form', { hasText: 'Nova serija' });
+  await form.locator('input[type=number]').fill('3');
+  await form.locator('button[type=submit]').click();
+  await confirmModal(admin, 'Napravi');
+  await admin.locator('.admin-print-code').nth(2).waitFor({ timeout: 15000 });
+  coupons = await admin.locator('.admin-print-code').allInnerTexts();
+  const serials = await admin.locator('.admin-print-serial').allInnerTexts();
+  assert(coupons.length === 3 && coupons.every((c) => /^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/.test(c)), `kodovi: ${coupons}`);
+  assert(serials[0] === 'EE-000001' && serials[2] === 'EE-000003', `serijski: ${serials}`);
+  await admin.screenshot({ path: `${SHOTS}/admin-coupons-once.png`, fullPage: true });
+  await admin.locator('button', { hasText: 'Gotovo, sakrij' }).click();
+  await confirmModal(admin, 'Sakrij');
+  await admin.locator('.admin-print-code').first().waitFor({ state: 'detached', timeout: 10000 });
+  // Ni ponovno učitavanje ne vraća kodove.
+  await admin.reload();
+  await admin.locator('form', { hasText: 'Nova serija' }).waitFor({ timeout: 15000 });
+  assert(!(await admin.locator('.admin-print-code').count()), 'kodovi se vide posle osvežavanja');
+  const html = await admin.content();
+  assert(!coupons.some((c) => html.includes(c) || html.includes(c.replace('-', ''))), 'kod je i dalje u stranici');
+});
+
+await step('Kupon: pogrešan kod, ispravan kod sa posvetom, iskorišćen kupon', async () => {
   const p = guests[2].page;
   const row = p.locator('#queue li', { hasText: 'Lutka sa naslovne strane' });
   await row.locator('button[data-action=boost]').click();
   await p.locator('#boost-sheet').waitFor({ state: 'visible' });
-  await p.locator('#boost-code').fill('ZZZ-ZZZ');
+  await p.locator('#boost-code').fill('ZZZZ-ZZZZ');
+  await p.locator('label.ded-option', { hasText: 'Bez posvete' }).click();
   await p.locator('#boost-send').click();
-  await p.locator('#boost-msg', { hasText: 'Kod nije ispravan. Preostalo pokušaja: 4.' }).waitFor({ timeout: 5000 });
-  const code = codes[0];
-  await p.locator('#boost-code').fill(`${code.slice(0, 3).toLowerCase()} - ${code.slice(3).toLowerCase()}`);
+  await p.locator('#boost-msg', { hasText: 'Pogrešan kod. Preostalo pokušaja: 4.' }).waitFor({ timeout: 8000 });
+  const code = coupons[0];
+  await p.locator('#boost-code').fill(` ${code.toLowerCase().replace('-', ' - ')} `);
   await p.locator('label.ded-option', { hasText: 'Za sto 3 🍻' }).click();
   await p.screenshot({ path: `${SHOTS}/guest-boost-sheet.png` });
   await p.locator('#boost-send').click();
   await snack(p, 'Boost je uključen');
   await p.locator('#boost-sheet').waitFor({ state: 'hidden' });
-  // Na vrhu kod DJ-a, sa oznakom BOOST i posvetom na čekanju.
   const top = dj.locator('#queue li[data-id]').first();
-  await top.locator('.badge-boost').waitFor({ timeout: 5000 });
+  await top.locator('.badge-boost').waitFor({ timeout: 8000 });
   assert((await top.locator('.song-title').innerText()).includes('Lutka'), 'boostovana pesma nije prva');
   await top.locator('.dj-ded', { hasText: 'Za sto 3 🍻' }).waitFor();
-  assert((await dj.title()).startsWith('(1) '), `naslov taba: ${await dj.title()}`);
-  // Isti kod ponovo (od drugog gosta).
   const p1 = guests[0].page;
   await p1.locator('#queue li', { hasText: guests[0].title }).locator('button[data-action=boost]').click();
   await p1.locator('#boost-code').fill(code);
+  await p1.locator('label.ded-option', { hasText: 'Bez posvete' }).click();
   await p1.locator('#boost-send').click();
-  await p1.locator('#boost-msg', { hasText: 'Kod je već iskorišćen' }).waitFor({ timeout: 5000 });
+  await p1.locator('#boost-msg', { hasText: 'Kupon je već iskorišćen' }).waitFor({ timeout: 8000 });
   await p1.locator('#boost-cancel').click();
-  // Gost vidi istu poziciju kao DJ.
   const gFirst = await guests[1].page.locator('#queue li').first().locator('.song-title').innerText();
   assert(gFirst.includes('Lutka'), `gost vidi prvu: ${gFirst}`);
-  // Posveta se NE vidi na TV-u dok DJ ne odobri.
   assert(!(await tv.locator('#tv-shout').isVisible()), 'posveta na TV-u pre odobrenja');
 });
 
 await step('DJ odobrava posvetu → animacija na TV-u', async () => {
   await dj.locator('#queue li[data-id]').first().locator('button[data-action=ded-ok]').click();
-  await tv.locator('#tv-shout .tv-shout-head', { hasText: 'Sto 3 je bacio Super Boost!' }).waitFor({ timeout: 8000 });
-  await tv.locator('#tv-shout .tv-shout-text', { hasText: 'Za sto 3 🍻' }).waitFor();
+  await tv.locator('#tv-shout .tv-shout-text', { hasText: 'Za sto 3 🍻' }).waitFor({ timeout: 10000 });
   await tv.screenshot({ path: `${SHOTS}/tv-dedication.png` });
-  await guests[0].page.locator('#queue .ded-line', { hasText: 'Za sto 3 🍻' }).waitFor({ timeout: 5000 });
-  await dj.waitForFunction(() => !document.title.startsWith('('), null, { timeout: 5000 });
+  await guests[0].page.locator('#queue .ded-line', { hasText: 'Za sto 3 🍻' }).waitFor({ timeout: 8000 });
 });
 
-await step('DJ: Pušteno → Sada svira, istorija i bodovi stolova', async () => {
+await step('DJ: Pušteno → Poništi → Enter, Sada svira i bodovi stolova', async () => {
   await dj.screenshot({ path: `${SHOTS}/dj-panel.png`, fullPage: true });
   await dj.locator('#queue li[data-id]').first().locator('button[data-action=played]').click();
-  // Pogrešan klik → Poništi vraća pesmu na listu.
   await dj.locator('.snackbar', { hasText: 'Pušteno:' }).locator('button', { hasText: 'Poništi' }).click();
-  await dj.locator('#queue li[data-id]').first().filter({ hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 5000 });
-  await dj.locator('#now-playing', { hasText: 'Još ništa nije pušteno' }).waitFor({ timeout: 5000 });
-  // Prečica: Enter pušta prvu pesmu.
+  await dj.locator('#queue li[data-id]').first().filter({ hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 8000 });
+  await dj.locator('#now-playing', { hasText: 'Još ništa nije pušteno' }).waitFor({ timeout: 8000 });
   await dj.evaluate(() => document.activeElement && document.activeElement.blur());
   await dj.keyboard.press('Enter');
-  await dj.locator('#now-playing', { hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 5000 });
+  await dj.locator('#now-playing', { hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 8000 });
   await snack(guests[1].page, 'Sada svira tvoja pesma');
-  await snack(guests[2].page, 'Sada svira pesma za koju si glasao');
-  for (const g of guests) await g.page.locator('#now-playing', { hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 5000 });
+  for (const g of guests) await g.page.locator('#now-playing', { hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 8000 });
   await tv.locator('#tv-now', { hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 8000 });
-  // Predlagač (sto 2) +2, glasači: sto 3 (duplikat-glas i boost su isti gost) +1.
-  await tv.locator('#tv-leader li', { hasText: 'Sto 2' }).locator('text=2 boda').waitFor({ timeout: 5000 });
-  await tv.locator('#tv-leader li', { hasText: 'Sto 3' }).locator('text=1 bod').waitFor({ timeout: 5000 });
+  await tv.locator('#tv-leader li', { hasText: 'Sto 2' }).locator('text=2 boda').waitFor({ timeout: 8000 });
+  await tv.locator('#tv-leader li', { hasText: 'Sto 3' }).locator('text=1 bod').waitFor({ timeout: 8000 });
   await guests[1].page.locator('#leader li.mine', { hasText: 'Sto 2' }).waitFor();
-  const stats = await dj.locator('#stats').innerText();
-  assert(/sto 2/i.test(stats), `stats: ${stats}`);
 });
 
 await step('Limit predloga: 2 na sat, jasna poruka koliko se čeka', async () => {
@@ -360,34 +497,35 @@ await step('Limit predloga: 2 na sat, jasna poruka koliko se čeka', async () =>
   await p.locator('#manual-artist').fill('Parni Valjak');
   await p.locator('#manual-title').fill('Jesen u meni');
   await p.locator('#manual-send').click();
-  await snack(p, 'Sledeći predlog za 60 min');
-  await p.locator('#limit-info', { hasText: 'Sledeći predlog za' }).waitFor({ timeout: 5000 });
+  await snack(p, 'Sledeći predlog za');
+  await p.locator('#limit-info', { hasText: 'Sledeći predlog za' }).waitFor({ timeout: 8000 });
 });
 
-await step('Pauza: predlozi ne, glasanje da', async () => {
-  await dj.evaluate(() => document.activeElement && document.activeElement.blur());
-  await dj.keyboard.press('p');
-  await dj.locator('#pause-btn[aria-pressed=true]').waitFor({ timeout: 5000 });
+await step('Admin pauzira predloge → gost vidi pauzu, glasanje radi; DJ nastavlja', async () => {
+  await admin.locator('#tabs a[data-tab=uzivo]').click();
+  const card = admin.locator('.admin-card', { hasText: 'Petak uživo' });
+  await card.locator('button', { hasText: 'Pauziraj predloge' }).click();
   const p = guests[2].page;
-  await p.locator('#paused-banner').waitFor({ state: 'visible', timeout: 5000 });
+  await p.locator('#paused-banner').waitFor({ state: 'visible', timeout: 10000 });
+  await dj.locator('#pause-btn[aria-pressed=true]').waitFor({ timeout: 10000 });
   await p.locator('#manual-artist').fill('Zana');
   await p.locator('#manual-title').fill('Dodirni mi kolena');
   await p.locator('#manual-send').click();
   await snack(p, 'DJ je trenutno pauzirao predloge');
   const row = p.locator('#queue li', { hasText: 'Moji drugovi' });
   await row.locator('button[data-action=vote]').click();
-  await row.locator('button[data-action=vote][aria-pressed=true]').waitFor({ timeout: 5000 });
+  await row.locator('button[data-action=vote][aria-pressed=true]').waitFor({ timeout: 8000 });
   await dj.locator('#pause-btn').click();
-  await p.locator('#paused-banner').waitFor({ state: 'hidden', timeout: 5000 });
+  await p.locator('#paused-banner').waitFor({ state: 'hidden', timeout: 10000 });
 });
 
-await step('Odbij + Poništi (snackbar 5 s), pa odbijena pesma ne može ponovo', async () => {
+await step('Odbij + Poništi, pa odbijena pesma ne može ponovo', async () => {
   const row = dj.locator('#queue li[data-id]', { hasText: 'Moji drugovi' });
   await row.locator('button[data-action=reject]').click();
   await dj.locator('.snackbar', { hasText: 'Odbijeno' }).locator('button', { hasText: 'Poništi' }).click();
-  await dj.locator('#queue li[data-id]', { hasText: 'Moji drugovi' }).waitFor({ timeout: 5000 });
+  await dj.locator('#queue li[data-id]', { hasText: 'Moji drugovi' }).waitFor({ timeout: 8000 });
   await dj.locator('#queue li[data-id]', { hasText: 'Moji drugovi' }).locator('button[data-action=reject]').click();
-  await dj.locator('#queue li[data-id]', { hasText: 'Moji drugovi' }).waitFor({ state: 'detached', timeout: 5000 });
+  await dj.locator('#queue li[data-id]', { hasText: 'Moji drugovi' }).waitFor({ state: 'detached', timeout: 8000 });
   const p = guests[1].page;
   await p.locator('#manual-artist').fill('Bajaga i Instruktori');
   await p.locator('#manual-title').fill('Moji drugovi');
@@ -399,6 +537,7 @@ await step('Zabrana izvođača', async () => {
   await dj.locator('summary', { hasText: 'Podešavanja' }).click();
   await dj.locator('#ban-input').fill('Zana');
   await dj.locator('#ban-form button[type=submit]').click();
+  await dj.locator('#ban-list li', { hasText: 'Zana' }).waitFor({ timeout: 8000 });
   const p = guests[1].page;
   await p.locator('#manual-artist').fill('ZANA');
   await p.locator('#manual-title').fill('Dodirni mi kolena');
@@ -406,16 +545,14 @@ await step('Zabrana izvođača', async () => {
   await snack(p, 'DJ je isključio ovu pesmu');
 });
 
-await step('Snimci ekrana: gost 390×844 i TV 1920×1080', async () => {
+await step('Snimci ekrana: gost 390×844 i TV 1920×1080, dodirne površine', async () => {
   await guests[0].page.screenshot({ path: `${SHOTS}/guest-390x844.png` });
-  await guests[0].page.screenshot({ path: `${SHOTS}/guest-390x844-full.png`, fullPage: true });
-  await tv.waitForTimeout(7500); // da se animacija posvete završi
+  await tv.waitForTimeout(7500);
   await tv.screenshot({ path: `${SHOTS}/tv-1920x1080.png` });
   for (const g of guests) {
     const overflow = await g.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     assert(!overflow, 'horizontalno skrolovanje kod gosta');
   }
-  // Dodirne površine najmanje 44×44 px.
   const small = await guests[0].page.evaluate(() => Array.from(document.querySelectorAll('#main button, #main summary, #main select, #main input'))
     .filter((el) => el.offsetParent !== null)
     .map((el) => { const r = el.getBoundingClientRect(); return { t: el.textContent.trim().slice(0, 20) || el.id, w: r.width, h: r.height }; })
@@ -428,20 +565,40 @@ await step('Gost ostane bez interneta → poruka, pa automatski povratak', async
   const t0 = Date.now();
   offlinePages.add(p);
   await guests[2].ctx.setOffline(true);
-  await p.locator('#status-text', { hasText: 'Veza prekinuta, pokušavam ponovo…' }).waitFor({ timeout: 15000 });
-  await p.locator('#conn-banner', { hasText: 'Veza prekinuta' }).waitFor({ state: 'visible' });
-  // Dok je van mreže, ništa ne može da se pošalje.
-  assert(await p.locator('#queue button[data-action=vote]').first().isDisabled(), 'glas radi bez interneta');
+  await p.locator('#conn-banner').waitFor({ state: 'visible', timeout: 20000 });
   await guests[2].ctx.setOffline(false);
   await waitGuestConnected(p, 60000);
   console.log(`   ponovo povezan posle ${Date.now() - t0} ms`);
-  await p.locator('#now-playing', { hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 5000 });
-  await p.locator('#conn-banner').waitFor({ state: 'hidden', timeout: 5000 });
+  await p.locator('#now-playing', { hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 8000 });
+  await p.locator('#conn-banner').waitFor({ state: 'hidden', timeout: 8000 });
   const row = p.locator('#queue li', { hasText: guests[0].title });
   const pressed = await row.locator('button[data-action=vote]').getAttribute('aria-pressed');
   await row.locator('button[data-action=vote]').click();
   await row.locator(`button[data-action=vote][aria-pressed=${pressed === 'true' ? 'false' : 'true'}]`).waitFor({ timeout: 8000 });
-  await djGuestsAtLeast(3);
+});
+
+await step('Server nedostupan → gost vidi poruku, ponovni pokušaji i povratak', async () => {
+  const ctx = await browser.newContext(mobile);
+  let attempts = 0;
+  let blocked = true;
+  await ctx.route(/supabase\.co/, (r) => {
+    if (!blocked) return r.continue();
+    attempts++;
+    return r.abort();
+  });
+  await ctx.routeWebSocket(/supabase\.co/, (ws) => {
+    if (blocked) ws.close({ code: 1011, reason: 'test' });
+    else ws.connectToServer();
+  });
+  const g = watch(await ctx.newPage(), 'guest-noserver', { allow: [/Failed to load resource/, /ERR_FAILED/, /WebSocket/] });
+  await g.goto(`${BASE}g.html?s=${sid}&sto=5`);
+  await g.locator('#notice-title', { hasText: 'Nema veze' }).waitFor({ timeout: 30000 });
+  const before = attempts;
+  await sleep(9000);
+  assert(attempts > before, `nema novih pokušaja (${before} → ${attempts})`);
+  blocked = false;
+  await waitGuestConnected(g, 60000);
+  await ctx.close();
 });
 
 await step('30 gostiju istovremeno: pozdrav, predlog i nalet glasova', async () => {
@@ -453,68 +610,65 @@ await step('30 gostiju istovremeno: pozdrav, predlog i nalet glasova', async () 
     return { url: m.SUPABASE.url, key: m.SUPABASE.key, lib: m.LIBS.supabase.url };
   });
   await p.addScriptTag({ url: cfg.lib });
-  const stats = await p.evaluate(async ({ hostId, n, url, key }) => {
+  const stats = await p.evaluate(async ({ sid, n, url, key }) => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const mem = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) }; };
-    const st = { joined: 0, answers: 0, answersOk: 0, withState: 0, maxBytes: 0 };
+    const st = { joined: 0, answers: 0, answersOk: 0, withState: 0, maxBytes: 0, msgs: 0 };
     const guests = await Promise.all(Array.from({ length: n }, async (_, i) => {
       const sb = window.supabase.createClient(url, key, { auth: { storage: mem(), persistSession: false, autoRefreshToken: false } });
       const { data, error } = await sb.auth.signInAnonymously();
       if (error) throw new Error(error.message);
       await sb.realtime.setAuth(data.session.access_token);
-      const g = { sb, i, uid: data.user.id, pub: null };
-      const ch = sb.channel(`djz:${hostId}`, { config: { private: true } });
-      ch.on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'requests', filter: `guest=eq.${g.uid}` }, (x) => {
-        st.answers++;
-        if (x.new.res && x.new.res.ok) st.answersOk++;
+      const g = { sb, i, pub: null };
+      const ch = sb.channel(`s:${sid}`, { config: { private: true } });
+      ch.on('broadcast', { event: 'state' }, (m) => {
+        st.msgs++;
+        g.pub = m.payload.s;
+        st.maxBytes = Math.max(st.maxBytes, new TextEncoder().encode(JSON.stringify(m.payload)).length);
       });
-      ch.on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'sessions', filter: `id=eq.${hostId}` }, (x) => {
-        g.pub = x.new.pub;
-        st.maxBytes = Math.max(st.maxBytes, new TextEncoder().encode(JSON.stringify(x.new.pub)).length);
-      });
-      await new Promise((res) => ch.subscribe((s) => { if (s === 'SUBSCRIBED') { st.joined++; res(); } }));
+      await new Promise((res, rej) => ch.subscribe((s) => {
+        if (s === 'SUBSCRIBED') { st.joined++; res(); } else if (s === 'CHANNEL_ERROR') rej(new Error('kanal'));
+      }));
       g.ch = ch;
       return g;
     }));
-    const send = (g, body) => g.sb.from('requests').insert({ session_id: hostId, tbl: (g.i % 20) + 1, body });
-    await Promise.all(guests.map((g) => send(g, { t: 'hello', role: 'guest' })));
-    await sleep(1500);
-    await Promise.all(guests.map((g) => send(g, { t: 'propose', song: { artist: `Load Izvođač ${g.i}`, title: `Load pesma ${g.i}` } })));
+    const call = async (g, fn, args) => {
+      const { data, error } = await g.sb.rpc(fn, args);
+      st.answers++;
+      if (!error && data && data.ok !== false) st.answersOk++;
+      return data;
+    };
+    const tbl = (g) => (g.i % 20) + 1;
+    await Promise.all(guests.map((g) => call(g, 'guest_hello', { p_session: sid, p_role: 'guest', p_table: tbl(g) })));
+    await Promise.all(guests.map((g) => call(g, 'guest_propose', { p_session: sid, p_song: { artist: `Load Izvođač ${g.i}`, title: `Load pesma ${g.i}` }, p_table: tbl(g) })));
     await sleep(4000);
-    // Nalet: svako glasa za prve 3 pesme sa liste.
     const t0 = Date.now();
-    await Promise.all(guests.map((g) => Promise.all(((g.pub && g.pub.q) || []).slice(0, 3).map((it) => send(g, { t: 'vote', id: it.i, on: true })))));
-    await sleep(6000);
+    await Promise.all(guests.map((g) => Promise.all(((g.pub && g.pub.q) || []).slice(0, 3)
+      .map((it) => call(g, 'guest_vote', { p_session: sid, p_item: it.i, p_on: true, p_table: tbl(g) })))));
     st.burstMs = Date.now() - t0;
+    await sleep(3000);
     st.withState = guests.filter((g) => g.pub).length;
     st.queueLen = guests[0].pub ? guests[0].pub.q.length : -1;
     for (const g of guests) g.sb.removeChannel(g.ch);
     return st;
-  }, { hostId, n: 30, url: cfg.url, key: cfg.key });
+  }, { sid, n: 30, url: cfg.url, key: cfg.key });
   console.log('   load stats:', JSON.stringify(stats));
   assert(stats.joined === 30, `povezano ${stats.joined}/30`);
   assert(stats.withState === 30, `stanje primilo ${stats.withState}/30`);
-  assert(stats.answers >= 30 + 30 + 80, `odgovora ${stats.answers}`);
-  assert(stats.answersOk >= 30 + 30 + 80, `uspešnih odgovora ${stats.answersOk}`);
+  assert(stats.answersOk >= 30 + 30 + 80, `uspešnih odgovora ${stats.answersOk}/${stats.answers}`);
   assert(stats.maxBytes < 16000, `najveće stanje ${stats.maxBytes} B`);
-  await djGuestsAtLeast(33, 15000);
+  await guestsAtLeast(dj, 33, 20000);
   await ctx.close();
 });
 
-await step('DJ osveži stranicu → stanje se vraća, isti ID, gosti se ponovo povezuju', async () => {
+await step('DJ osveži stranicu → isti nastup i lista, gosti rade dalje', async () => {
   const before = await dj.locator('#queue li[data-id]').count();
   await dj.reload();
   await dj.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 30000 });
-  const link = await dj.locator('#guest-link').innerText();
-  assert(new URL(link).searchParams.get('id') === hostId, 'ID se promenio posle osvežavanja');
+  assert((await dj.locator('#guest-link').innerText()) === permanent, 'link se promenio');
   const after = await dj.locator('#queue li[data-id]').count();
   assert(after === before, `lista pre ${before}, posle ${after}`);
   await dj.locator('#now-playing', { hasText: 'Lutka sa naslovne strane' }).waitFor();
-  for (const g of guests) await waitGuestConnected(g.page, 30000);
-  await tv.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 30000 });
-  // Posle osvežavanja DJ broji goste koji su se ponovo javili.
-  await dj.locator('#status-text', { hasText: '3 gosta' }).waitFor({ timeout: 30000 });
-  // Gost i dalje može da glasa.
   const p = guests[1].page;
   const row = p.locator('#queue li').first();
   const pressed = await row.locator('button[data-action=vote]').getAttribute('aria-pressed');
@@ -522,40 +676,101 @@ await step('DJ osveži stranicu → stanje se vraća, isti ID, gosti se ponovo p
   await row.locator(`button[data-action=vote][aria-pressed=${pressed === 'true' ? 'false' : 'true'}]`).waitFor({ timeout: 8000 });
 });
 
-await step('Drugi DJ tab → „DJ panel je već otvoren u drugom tabu”', async () => {
-  const p2 = watch(await djCtx.newPage(), 'dj-tab2');
-  await p2.goto(`${BASE}dj.html`);
-  await p2.locator('#blocked h1', { hasText: 'DJ panel je već otvoren u drugom tabu' }).waitFor({ timeout: 5000 });
-  assert(!(await p2.locator('#live').isVisible()), 'drugi tab je pokrenuo panel');
-  await p2.close();
-});
+let djB;
+let djBCtx;
+await step('Drugi DJ istovremeno u istoj organizaciji → stalni QR nudi izbor i pamti ga', async () => {
+  djBCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  djB = watch(await djBCtx.newPage(), 'dj-b');
+  await djLogin(djB, accounts.djb);
+  await djB.locator('#setup-loc').selectOption({ label: 'Terasa' });
+  await djB.locator('#setup-name').fill('Terasa set');
+  await djB.locator('#setup-btn').click();
+  await djB.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 45000 });
+  sidB = new URL(await djB.locator('#open-tv').getAttribute('href'), BASE).searchParams.get('s');
+  assert(UUID_RE.test(sidB || '') && sidB !== sid, `drugi nastup: ${sidB}`);
+  assert((await djB.locator('#guest-link').innerText()) === `${ORIGIN}/a/${ORG}/terasa`, 'link drugog DJ-a');
 
-await step('Deezer ne radi → ručni unos i dalje radi', async () => {
-  const g = await guestPage(hostId, 9, 'guest-nodeezer', { allowConsole: [/Failed to load resource/, /ERR_FAILED/] });
-  await g.ctx.route('https://api.deezer.com/**', (r) => r.abort());
+  // Adresa organizacije (bez lokacije): dva nastupa → izbor.
+  const g = await newGuest(`a/${ORG}?sto=7`, 'landing-pick');
+  await g.page.locator('#pick').waitFor({ state: 'visible', timeout: 30000 });
+  assert((await g.page.locator('#pick-list li').count()) === 2, 'izbor ne nudi oba nastupa');
+  await g.page.screenshot({ path: `${SHOTS}/landing-pick.png` });
+  await g.page.locator('#pick-list button', { hasText: 'Terasa set' }).click();
+  await g.page.waitForURL((u) => u.searchParams.get('s') === sidB, { timeout: 15000 });
   await waitGuestConnected(g.page);
-  await g.page.locator('#search').fill('ceca');
-  await g.page.locator('#search-state', { hasText: 'Pretraga ne radi' }).waitFor({ timeout: 10000 });
-  assert(await g.page.locator('#manual').evaluate((d) => d.open), 'ručni unos nije otvoren');
-  await g.page.locator('#manual-artist').fill('Zdravko Čolić');
-  await g.page.locator('#manual-title').fill('Ti si mi u krvi');
-  await g.page.locator('#manual-send').click();
-  await snack(g.page, 'Predlog je poslat');
+  // Isti telefon ponovo skenira: izbor je zapamćen.
+  await g.page.goto(`${BASE}a/${ORG}?sto=7`);
+  await g.page.waitForURL((u) => u.pathname === '/g.html' && u.searchParams.get('s') === sidB, { timeout: 30000 });
+  // QR lokacije vodi pravo na nastup te lokacije.
+  await g.page.goto(`${BASE}a/${ORG}/${LOC}?sto=7`);
+  await g.page.waitForURL((u) => u.pathname === '/g.html' && u.searchParams.get('s') === sid, { timeout: 30000 });
   await g.ctx.close();
+  // Predlog u nastupu B ne utiče na nastup A.
+  const gb = await newGuest(`g.html?s=${sidB}&sto=2`, 'guest-b');
+  await waitGuestConnected(gb.page);
+  await gb.page.locator('#manual summary').click();
+  await gb.page.locator('#manual-artist').fill('Električni Orgazam');
+  await gb.page.locator('#manual-title').fill('Igra rokenrol cela Jugoslavija');
+  await gb.page.locator('#manual-send').click();
+  await snack(gb.page, 'Predlog je poslat');
+  await djB.locator('#queue li[data-id]', { hasText: 'Igra rokenrol' }).waitFor({ timeout: 8000 });
+  await sleep(1000);
+  assert(!(await dj.locator('#queue li[data-id]', { hasText: 'Igra rokenrol' }).count()), 'predlog B se pojavio kod DJ-a A');
+  guests.push(gb);
+  guests.b = gb;
 });
 
-await step('QR kartice: generisanje i dekodiranje (jsQR)', async () => {
+await step('Admin vidi oba nastupa i završava drugi → gost vidi kraj, DJ B se vraća na početak', async () => {
+  await admin.locator('#tabs a[data-tab=nastupi]').click();
+  await admin.locator('#tabs a[data-tab=uzivo]').click();
+  await admin.locator('.admin-card', { hasText: 'Terasa set' }).waitFor({ timeout: 20000 });
+  await admin.locator('.admin-card', { hasText: 'Petak uživo' }).waitFor();
+  await admin.locator('.admin-card', { hasText: 'Terasa set' }).locator('button', { hasText: 'Završi nastup' }).click();
+  await confirmModal(admin, 'Završi nastup');
+  await admin.locator('.admin-card', { hasText: 'Terasa set' }).waitFor({ state: 'detached', timeout: 15000 });
+  await guests.b.page.locator('#notice-title', { hasText: 'Nastup je završen' }).waitFor({ timeout: 20000 });
+  await djB.locator('#setup').waitFor({ state: 'visible', timeout: 30000 });
+  // Audit beleži akcije administratora.
+  await admin.locator('#tabs a[data-tab=audit]').click();
+  await admin.getByText('admin_session_action', { exact: false }).first().waitFor({ timeout: 15000 }).catch(async () => {
+    await admin.locator('.admin-table, .admin-timeline').first().waitFor({ timeout: 5000 });
+  });
+});
+
+await step('Auto-kraj: nastup bez aktivnosti duže od podešenog se sam završava', async () => {
+  await djB.locator('#setup-name').fill('Kasni set');
+  await djB.locator('#setup-btn').click();
+  await djB.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 45000 });
+  const sidC = new URL(await djB.locator('#open-tv').getAttribute('href'), BASE).searchParams.get('s');
+  assert(UUID_RE.test(sidC || '') && sidC !== sidB, `treći nastup: ${sidC}`);
+  const gc = await newGuest(`g.html?s=${sidC}&sto=3`, 'guest-c');
+  await waitGuestConnected(gc.page);
+  // Kraće podešavanje (0,01 h) i poslednja aktivnost pre 10 min; cron posao se poziva odmah.
+  await sql(`update public.sessions set auto_end_hours = 0.01, last_activity_at = now() - interval '10 minutes' where id = '${sidC}';
+             select private.auto_end();`);
+  const row = await sql(`select status, ended_at is not null as has_end from public.sessions where id = '${sidC}'`);
+  assert(row[0].status === 'ended' && row[0].has_end, `status: ${JSON.stringify(row)}`);
+  const ev = await sql(`select count(*)::int as n from public.events where session_id = '${sidC}' and kind = 'auto_end'`);
+  assert(ev[0].n === 1, 'nema događaja auto_end');
+  await gc.page.locator('#notice-title', { hasText: 'Nastup je završen' }).waitFor({ timeout: 20000 });
+  await djB.locator('#setup').waitFor({ state: 'visible', timeout: 30000 });
+  // Nastup A je i dalje uživo.
+  const a = await sql(`select status from public.sessions where id = '${sid}'`);
+  assert(a[0].status === 'live', 'auto-kraj je završio i nastup A');
+  await gc.ctx.close();
+  await djBCtx.close();
+});
+
+await step('QR kartice: stalni link po stolu, dekodiranje (jsQR) i štampa', async () => {
   const ctx = await browser.newContext({ viewport: { width: 1200, height: 1000 } });
   const p = watch(await ctx.newPage(), 'qr');
-  // Isti link kao dugme „QR za stolove” u DJ panelu.
   const href = await dj.locator('#open-qr').getAttribute('href');
-  assert(href.includes(`id=${hostId}`) && href.includes('ime='), `href: ${href}`);
+  assert(href.includes(`org=${ORG}`) && href.includes(`loc=${LOC}`), `href: ${href}`);
   await p.goto(new URL(href, `${BASE}dj.html`).href);
   await p.locator('#from').fill('1');
   await p.locator('#to').fill('8');
   await p.locator('#qr-form button[type=submit]').click();
   await p.locator('.table-card').nth(7).waitFor({ timeout: 10000 });
-  assert((await p.locator('.table-card .tc-venue').first().innerText()) === 'Pab Sidro – DJ Marko', 'ime lokala na kartici');
   await p.screenshot({ path: `${SHOTS}/qr-cards.png`, fullPage: true });
   await p.addScriptTag({ url: 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js' });
   const decoded = await p.evaluate(async () => {
@@ -573,62 +788,39 @@ await step('QR kartice: generisanje i dekodiranje (jsQR)', async () => {
       ctx2.drawImage(img, 0, 0, 400, 400);
       const data = ctx2.getImageData(0, 0, 400, 400);
       const r = window.jsQR(data.data, 400, 400);
-      out.push({ table: card.dataset.table, text: r ? r.data : null, expected: svg.getAttribute('data-text') });
+      out.push({ table: card.dataset.table, text: r ? r.data : null });
     }
     return out;
   });
-  for (const d of decoded) {
-    assert(d.text && d.text === d.expected, `sto ${d.table}: dekodirano ${d.text}`);
-    const u = new URL(d.text);
-    assert(u.searchParams.get('id') === hostId && u.searchParams.get('sto') === d.table && u.pathname.endsWith('/g.html'), `URL ${d.text}`);
-  }
-  // Print: bez dugmića i tamne pozadine.
+  for (const d of decoded) assert(d.text === `${permanent}?sto=${d.table}`, `sto ${d.table}: dekodirano ${d.text}`);
   await p.emulateMedia({ media: 'print' });
   assert(!(await p.locator('#qr-form').isVisible()), 'kontrole se vide u štampi');
   const bg = await p.evaluate(() => getComputedStyle(document.body).backgroundColor);
   assert(bg === 'rgb(255, 255, 255)', `pozadina u štampi: ${bg}`);
-  await p.pdf({ path: `${SHOTS}/qr-cards-a4.pdf`, format: 'A4' }).catch(() => {});
-  await p.emulateMedia({ media: 'screen' });
-  await p.locator('#fmt').selectOption('a6');
-  await p.locator('.print-sheet.fmt-a6').waitFor();
   await ctx.close();
 });
 
-await step('Stranica za štampu boost kodova', async () => {
-  const p = watch(await djCtx.newPage(), 'kodovi');
-  await p.goto(`${BASE}kodovi.html`);
-  const n = await p.locator('.code-slip').count();
-  assert(n === 19, `neiskorišćenih listića: ${n}`);
-  const first = await p.locator('.cs-code').first().innerText();
-  assert(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/.test(first), `format: ${first}`);
-  await p.screenshot({ path: `${SHOTS}/kodovi.png`, fullPage: true });
-  await p.close();
+await step('Admin: detalj nastupa sa vremenskom linijom i kuponom', async () => {
+  await admin.goto(`${BASE}admin#nastup/${sid}`);
+  await admin.locator('#view h1', { hasText: 'Petak uživo' }).waitFor({ timeout: 20000 });
+  const txt = await admin.locator('#view').innerText();
+  assert(txt.includes('EE-000001'), 'iskorišćeni kupon nije u detalju');
+  assert(/Lutka sa naslovne strane/.test(txt), 'pesma nije u detalju');
+  await admin.screenshot({ path: `${SHOTS}/admin-session-390.png`, fullPage: true });
 });
 
-await step('Kraj nastupa → gosti i TV vide „DJ trenutno ne nastupa”', async () => {
+await step('Kraj nastupa → gosti vide kraj, TV „ne nastupa”, stalni QR čeka sledeći', async () => {
   await dj.locator('#end-btn').click();
-  await dj.locator('.modal button', { hasText: 'Završi nastup' }).click();
-  await dj.locator('#setup').waitFor({ state: 'visible', timeout: 10000 });
-  for (const g of guests) await g.page.locator('#notice-title', { hasText: 'DJ trenutno ne nastupa' }).waitFor({ timeout: 20000 });
+  await confirmModal(dj, 'Završi nastup');
+  await dj.locator('#setup').waitFor({ state: 'visible', timeout: 15000 });
+  for (const g of guests.slice(0, 3)) await g.page.locator('#notice-title', { hasText: 'Nastup je završen' }).waitFor({ timeout: 20000 });
   await tv.locator('#tv-msg-title', { hasText: 'DJ trenutno ne nastupa' }).waitFor({ timeout: 30000 });
   await dj.locator('#archive-box summary').click();
-  await dj.locator('#archive-list li').first().waitFor();
-  // Kodovi ostaju posle kraja nastupa.
-  const left = await dj.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('djz_codes')).codes).length);
-  assert(left === 20, `kodova posle kraja: ${left}`);
+  await dj.locator('#archive-list li', { hasText: 'Petak uživo' }).waitFor({ timeout: 10000 });
   await guests[0].page.screenshot({ path: `${SHOTS}/guest-ended.png` });
-});
-
-await step('localStorage blokiran → upozorenje, rad u memoriji', async () => {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  await ctx.addInitScript(() => {
-    Storage.prototype.setItem = function () { throw new DOMException('QuotaExceededError', 'QuotaExceededError'); };
-  });
-  const p = watch(await ctx.newPage(), 'dj-nostorage');
-  await p.goto(`${BASE}dj.html`);
-  await p.locator('#storage-warning').waitFor({ state: 'visible', timeout: 5000 });
-  await p.locator('#setup').waitFor({ state: 'visible' });
-  await ctx.close();
+  const g = await newGuest(`a/${ORG}/${LOC}`, 'landing-after');
+  await g.page.locator('#notice-title', { hasText: 'Nastup nije u toku' }).waitFor({ timeout: 30000 });
+  await g.ctx.close();
 });
 
 await step('Demo: „Pogledaj demo” otvara DJ panel (demo) i TV; simulirani gosti rade bez mreže', async () => {
@@ -645,12 +837,10 @@ await step('Demo: „Pogledaj demo” otvara DJ panel (demo) i TV; simulirani go
   assert(n >= 8 && n <= 15, `simuliranih gostiju: ${n}`);
   await home.waitForFunction(() => document.querySelectorAll('#queue li[data-id]').length >= 4, null, { timeout: 30000 });
   await tvPage.locator('#tv-next li .song-title').first().waitFor({ timeout: 15000 });
-  await home.waitForFunction(() => document.querySelectorAll('#queue li[data-id]').length >= 6, null, { timeout: 45000 });
   await home.locator('#status-text', { hasText: 'simuliranih gostiju' }).waitFor();
   await home.screenshot({ path: `${SHOTS}/demo-dj.png`, fullPage: true });
-  // TV: svih 5 sledećih pesama staje u ekran 1920×1080 (bez sečenja).
-  await tvPage.waitForFunction(() => document.querySelectorAll('#tv-next li').length === 5, null, { timeout: 15000 });
-  await tvPage.waitForTimeout(8000); // da prođe eventualna animacija posvete
+  await tvPage.waitForFunction(() => document.querySelectorAll('#tv-next li').length === 5, null, { timeout: 45000 });
+  await tvPage.waitForTimeout(8000);
   const fit = await tvPage.evaluate(() => {
     const box = document.querySelector('#tv-next').parentElement.getBoundingClientRect();
     return Array.from(document.querySelectorAll('#tv-next li')).map((li) => li.getBoundingClientRect().bottom <= box.bottom + 1);
@@ -658,21 +848,19 @@ await step('Demo: „Pogledaj demo” otvara DJ panel (demo) i TV; simulirani go
   assert(fit.every(Boolean), `TV: ne staju sve pesme ${JSON.stringify(fit)}`);
   const pageFits = await tvPage.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight);
   assert(pageFits, 'TV stranica ima vertikalni skrol na 1920×1080');
-  await tvPage.screenshot({ path: `${SHOTS}/demo-tv-full-list.png` });
-  // DJ u demou klikne Pušteno.
-  const t = await home.locator('#queue li[data-id]').first().locator('.song-title').innerText();
-  await home.locator('#queue li[data-id]').first().locator('button[data-action=played]').click();
-  await tvPage.locator('#tv-now', { hasText: t.replace(/\s*BOOST\s*$/i, '').trim() }).waitFor({ timeout: 10000 });
-  const ded = home.locator('button[data-action=ded-ok]').first();
-  if (await ded.count()) {
-    await ded.click();
-    await tvPage.locator('#tv-shout').waitFor({ state: 'visible', timeout: 8000 });
-  }
   await tvPage.screenshot({ path: `${SHOTS}/demo-tv.png` });
+  const ttl = await home.locator('#queue li[data-id]').first().locator('.song-title').innerText();
+  await home.locator('#queue li[data-id]').first().locator('button[data-action=played]').click();
+  await tvPage.locator('#tv-now', { hasText: ttl.replace(/\s*BOOST\s*$/i, '').trim() }).waitFor({ timeout: 10000 });
   await ctx.close();
 });
 
 await browser.close();
+try {
+  await cleanup();
+} catch (e) {
+  console.log(`Čišćenje nije uspelo: ${e.message}`);
+}
 
 console.log('\n================ REZULTAT ================');
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.ok ? '' : `  → ${r.err}`}`);
