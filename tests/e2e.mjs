@@ -13,11 +13,15 @@ const results = [];
 const consoleProblems = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Stranice koje test namerno isključi sa mreže (tada su greške učitavanja očekivane).
+const offlinePages = new Set();
+
 function watch(page, label, { allow = [] } = {}) {
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
     const text = m.text();
     if (allow.some((re) => re.test(text))) return;
+    if (offlinePages.has(page) && /ERR_INTERNET_DISCONNECTED/.test(text)) return;
     consoleProblems.push(`${label}: ${text}`);
   });
   page.on('pageerror', (e) => consoleProblems.push(`${label}: pageerror ${e.message}`));
@@ -422,6 +426,7 @@ await step('Snimci ekrana: gost 390×844 i TV 1920×1080', async () => {
 await step('Gost ostane bez interneta → poruka, pa automatski povratak', async () => {
   const p = guests[2].page;
   const t0 = Date.now();
+  offlinePages.add(p);
   await guests[2].ctx.setOffline(true);
   await p.locator('#status-text', { hasText: 'Veza prekinuta, pokušavam ponovo…' }).waitFor({ timeout: 15000 });
   await p.locator('#conn-banner', { hasText: 'Veza prekinuta' }).waitFor({ state: 'visible' });
