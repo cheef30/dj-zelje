@@ -7,6 +7,10 @@
   <meta name="robots" content="noindex">
   <title>TV · DJ Želje</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="./css/style.css">
   <script type="module" src="./js/ui-tv.js"></script>
 </head>
@@ -17,7 +21,7 @@
       <div class="tv-title" id="tv-name">DJ Želje</div>
       <div class="tv-status" id="tv-status">
         <span class="status st-warn" id="status-pill" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="status-text">Povezivanje…</span></span>
-        <button class="tool" type="button" id="fs-btn" hidden><svg class="i" aria-hidden="true" focusable="false"><use href="./icons.svg#i-full"/></svg><span>Ceo ekran</span></button>
+        <button class="tool" type="button" id="fs-btn" data-no-autofs hidden><svg class="i" aria-hidden="true" focusable="false"><use href="./icons.svg#i-full"/></svg><span>Ceo ekran</span></button>
       </div>
     </div>
 

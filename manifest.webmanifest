@@ -1,0 +1,16 @@
+{
+  "name": "DJ Želje",
+  "short_name": "DJ Želje",
+  "description": "QR lista želja za DJ nastupe",
+  "lang": "sr-Latn",
+  "start_url": "./dj.html",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "any",
+  "background_color": "#0f0d0b",
+  "theme_color": "#0f0d0b",
+  "icons": [
+    { "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
