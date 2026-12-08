@@ -2,12 +2,12 @@
 
 QR lista želja za DJ nastupe u klubovima i kafićima. Gosti skeniraju QR kod na stolu, pretraže pesmu, predlože je i glasaju za tuđe predloge — bez instaliranja ičega. DJ na telefonu, tabletu ili laptopu vidi listu želja poređanu po prioritetu i dalje pušta muziku iz svog programa (VirtualDJ, Rekordbox, Serato). Aplikacija **ne pušta muziku**: DJ samo klikne **Pušteno** ili **Odbij**.
 
-- **Sajt:** https://cheef30.github.io/dj-zelje/
-- **Demo (jedan laptop, bez gostiju):** https://cheef30.github.io/dj-zelje/ → dugme **„Pogledaj demo”**
-  (ili direktno: [DJ panel u demo režimu](https://cheef30.github.io/dj-zelje/dj.html?demo=1) + [TV u demo režimu](https://cheef30.github.io/dj-zelje/tv.html?demo=1))
-- **DJ panel:** https://cheef30.github.io/dj-zelje/dj.html
+- **Sajt:** https://dj-zelje.vercel.app/
+- **Demo (jedan laptop, bez gostiju):** https://dj-zelje.vercel.app/ → dugme **„Pogledaj demo”**
+  (ili direktno: [DJ panel u demo režimu](https://dj-zelje.vercel.app/dj.html?demo=1) + [TV u demo režimu](https://dj-zelje.vercel.app/tv.html?demo=1))
+- **DJ panel:** https://dj-zelje.vercel.app/dj.html
 
-Ovo je MVP za pilot i demonstraciju: nema servera ni baze, sve radi kao statičan sajt na GitHub Pages.
+Ovo je MVP za pilot i demonstraciju. Sajt je statičan (Vercel), a veza između DJ-a, gostiju i TV-a ide preko Supabase-a (baza + Realtime). Stara adresa na GitHub Pages automatski prebacuje na novu.
 
 ## Šta sve ume
 
@@ -20,7 +20,7 @@ Ovo je MVP za pilot i demonstraciju: nema servera ni baze, sve radi kao statiča
 
 ## Uputstvo za DJ-a (5 koraka)
 
-1. Na tabletu ili laptopu (može i telefon, na punjaču) otvori **https://cheef30.github.io/dj-zelje/dj.html**.
+1. Na tabletu ili laptopu (može i telefon, na punjaču) otvori **https://dj-zelje.vercel.app/dj.html**. Na prvi dodir ekran prelazi preko celog ekrana (osim na iPhone-u, gde to Safari ne dozvoljava).
 2. Upiši ime nastupa ili lokala (npr. „Pab Sidro – DJ Marko”) i klikni **„Počni nastup”**.
 3. U gornjoj traci klikni **„QR kartice”**, odštampaj kartice i stavi ih na stolove. Po želji otvori **„TV ekran”** na televizoru u lokalu (dugme „Ceo ekran”).
 4. Kad pustiš pesmu iz svog programa, klikni **Pušteno**. Pesme koje ne želiš skloni sa **Odbij**. Posvetu pusti na TV dugmetom **„Prikaži na TV-u”**.
@@ -37,45 +37,53 @@ Odštampani QR kodovi **važe i sledećih večeri**: adresa nastupa se pravi jed
 
 ## Poznata ograničenja MVP-a
 
-- **Stanje živi kod DJ-a.** Lista, glasovi, istorija i kodovi čuvaju se samo u pregledaču DJ-a (localStorage). Ako DJ obriše podatke pregledača ili pređe na drugi uređaj, lista i kodovi se ne prenose. Ako pregledač ne dozvoljava čuvanje (npr. Safari privatni režim), panel to javi i radi iz memorije, ali se sve gubi pri osvežavanju.
-- **Privatni (incognito) prozor zaobilazi limit predloga**, jer je identitet gosta nasumičan ID u pregledaču. Takođe, broj stola dolazi iz linka i ne proverava se.
-- **WebRTC na nekim mrežama ne prolazi** (neke mobilne mreže, strog NAT, VPN). Gost tada posle 15 s vidi poruku „Ne mogu da se povežem. Probaj preko WiFi-ja lokala ili isključi VPN.” Koristi se javni besplatni PeerJS server za signalizaciju i javni PeerJS TURN, bez garancije dostupnosti.
+- **DJ panel je sudija.** Predlozi i glasovi se obrađuju samo dok je DJ panel otvoren. Gosti i TV i dalje vide poslednju listu (čuva se na serveru), a kad je panel zatvoren vide „DJ panel nije na vezi”. Kad je tab u pozadini ili je ekran ugašen, mobilni pregledači prekidaju vezu.
+- **Lista, istorija i kodovi žive kod DJ-a** (localStorage). Nastup je vezan za pregledač u kom je pokrenut: isti nastup otvoren na drugom uređaju dobija poruku „Nastup je otvoren negde drugde”. Ako pregledač ne dozvoljava čuvanje (npr. Safari privatni režim), panel to javi i radi iz memorije.
+- **Besplatni Supabase plan:** do 200 istovremenih Realtime veza i 2 miliona poruka mesečno ([limiti](https://supabase.com/docs/guides/realtime/limits)), dovoljno za jedan do dva lokala istovremeno. Projekat se pauzira posle 7 dana bez saobraćaja; GitHub Action (`.github/workflows/supabase-keepalive.yml`) ga dva puta nedeljno „pinguje”.
+- **Gosti su anonimni korisnici** (Supabase anonimna prijava). Privatni (incognito) prozor dobija novi identitet i tako zaobilazi limit predloga. Broj stola dolazi iz linka i ne proverava se.
+- **Ceo ekran** se uključuje na prvi dodir (Fullscreen API). iPhone Safari to ne podržava; tamo pomaže „Dodaj na početni ekran”.
+- **QR kartice odštampane dok je sajt bio na github.io treba odštampati ponovo.** Stara adresa prebacuje na novu, ali DJ na novoj adresi dobija novi ID nastupa (podaci pregledača se ne prenose između domena), pa stare kartice vode na nastup koji više ne postoji.
 - **Nema pravog plaćanja.** Boost naplaćuje konobar na kasi; aplikacija samo proverava jednokratne kodove.
-- DJ panel radi dok je tab otvoren. Kad je tab u pozadini ili je ekran ugašen, mobilni pregledači prekidaju veze.
 - Pretraga koristi javni Deezer API (preko JSONP-a, jer Deezer ne šalje CORS zaglavlja). Deezer ograničava broj zahteva po IP adresi, pa na jednom WiFi-ju sa mnogo gostiju pretraga povremeno može da ne odgovori; tada radi ručni unos. Deezer pri pretrazi postavlja svoje kolačiće.
 - Filter psovki proverava sve predloge (i iz pretrage), pa pesme sa psovkom u nazivu ne mogu da se predlože.
 
 ## Plan za sledeću fazu
 
-- **Supabase Realtime** (ili sličan servis) umesto direktnih WebRTC veza: stanje na serveru, rad iza svakog NAT-a i VPN-a, DJ može da promeni uređaj usred nastupa.
-- **Sopstveni TURN server** (npr. coturn) i/ili sopstveni PeerServer — menja se samo `js/config.js`.
+- **Logika na serveru** (Supabase Edge Function ili Postgres funkcije): predlozi rade i kad je DJ panel zatvoren, DJ može da promeni uređaj usred nastupa.
 - **Nalozi za DJ-eve:** trajni linkovi nastupa, više lokala, istorija i statistika po lokalu, upravljanje boost kodovima sa više uređaja (šank + DJ).
 
 ## Tehnički pregled
 
-- Čist HTML, CSS i JavaScript (ES moduli), **bez build koraka**. Spoljne biblioteke idu sa jsdelivr CDN-a sa zaključanom verzijom i SRI hešom: `peerjs@1.5.5`, `qrcode-generator@2.0.4`.
+- Čist HTML, CSS i JavaScript (ES moduli), **bez build koraka**. Spoljne biblioteke idu sa jsdelivr CDN-a sa zaključanom verzijom i SRI hešom: `@supabase/supabase-js@2.120.0`, `qrcode-generator@2.0.4`. Vercel služi fajlove onakve kakvi jesu (`vercel.json`: CSP i sigurnosna zaglavlja).
 - Font je **Sofia Sans** i **Sofia Sans Extra Condensed** (SIL Open Font License, `fonts/OFL.txt`), preuzet iz `@fontsource-variable/*@5.3.0` i smešten u repo (`fonts/`), bez Google servera. Ikonice su jedan SVG sprite (`icons.svg`).
-- **DJ panel je PeerJS „host”** i jedini izvor istine. Gosti i TV šalju zahteve; host ih proverava (tip, dužina, dozvoljena polja, najviše 10 poruka u 10 s po vezi, limiti po satu hosta) i šalje svima stanje, grupisano najviše jednom u 300 ms. Klijent ništa ne menja lokalno pre potvrde hosta.
+- **DJ panel je „host”** i jedini izvor istine (`js/logic.js`). Svi se anonimno prijave na Supabase. Gost upiše zahtev u tabelu `requests`; DJ ga dobija preko Realtime-a (`postgres_changes`), proveri (tip, dužina, dozvoljena polja, učestalost po gostu, limiti po satu) i odgovori upisom u isti red, koji gost dobija preko Realtime-a. Javno stanje (lista, stolovi, „sada svira”) DJ upisuje u `sessions.pub`, najviše jednom u sekundi; gosti i TV ga dobijaju odmah. Prisustvo DJ panela (Realtime Presence) govori klijentima da li je DJ na vezi.
+- **Zaštita u bazi** (`supabase/migrations/`): RLS (gost vidi samo svoje zahteve, samo vlasnik nastupa menja nastup i odgovara), okidači (najviše 20 zahteva u 10 s po gostu, odgovor je jedino što sme da se izmeni), samo vlasnik nastupa može da se predstavi kao DJ u Presence-u, `pg_cron` svakog jutra briše stare zahteve i anonimne korisnike.
 - Nikad se ne koristi `innerHTML`; sve što dolazi od gostiju ili API-ja prikazuje se kao tekst. Gostima i TV-u se nikad ne šalje ID gosta, samo broj stola.
 
 ```
 index.html      početna („Ja sam DJ”, „Pogledaj demo”)
 dj.html         DJ panel (host); dj.html?demo=1 je demo
-g.html          ekran za gosta (?id=<peerId>&sto=<broj>)
-tv.html         TV ekran (?id=<peerId>, ili ?demo=1)
+g.html          ekran za gosta (?id=<idNastupa>&sto=<broj>)
+tv.html         TV ekran (?id=<idNastupa>, ili ?demo=1)
 qr.html         kartice sa QR kodovima za stolove
 kodovi.html     listići sa boost kodovima za štampu
-js/config.js    PeerJS/ICE podešavanja, CDN verzije, vremena
+js/config.js    Supabase adresa i javni ključ, CDN verzije, vremena
 js/logic.js     čista logika (sortiranje, limiti, kodovi, psovke, validacija)
-js/net.js       PeerJS omotač (host, klijent, ponovno povezivanje)
+js/net.js       Supabase veza (host, klijent, ponovno povezivanje)
 js/host.js      stanje DJ-a, čuvanje, slanje
 js/search.js    Deezer pretraga (JSONP)
+js/fullscreen.js ceo ekran na prvi dodir
 js/ui-*.js      logika pojedinačnih ekrana
 css/style.css   ceo izgled (tokeni boja, tipografija, ekrani, štampa)
 fonts/          Sofia Sans (woff2) i licenca
 icons.svg       SVG ikonice
+manifest.webmanifest  „Dodaj na početni ekran” (preko celog ekrana)
+vercel.json     zaglavlja za Vercel (CSP, keširanje fontova)
+supabase/       SQL migracije (tabele, RLS, okidači, cron)
 tests/          unit testovi i end-to-end test
 ```
+
+Javni (publishable) ključ u `js/config.js` sme da bude javan: sve što anonimni korisnik sme da uradi ograničavaju RLS pravila u bazi. Tajni ključevi i pristupni token stoje samo u `.env.local`, koji se ne commituje. Nova migracija se primenjuje preko SQL editora u Supabase-u (ili Management API-ja).
 
 ### Testovi
 
@@ -85,6 +93,6 @@ node --test                       # unit testovi za js/logic.js (bez dodatnih pa
 npm install                       # samo za end-to-end test (Playwright)
 npx playwright install chromium
 python -m http.server 8080        # u drugom terminalu
-node tests/e2e.mjs                # ceo tok: DJ + 3 gosta + TV, 30 veza, prekidi, demo…
-BASE_URL=https://cheef30.github.io/dj-zelje/ node tests/e2e.mjs   # isto, na objavljenom sajtu
+node tests/e2e.mjs                # ceo tok na pravom Supabase-u: DJ + 3 gosta + TV, 30 gostiju, prekidi, demo…
+BASE_URL=https://dj-zelje.vercel.app/ node tests/e2e.mjs   # isto, na objavljenom sajtu
 ```
