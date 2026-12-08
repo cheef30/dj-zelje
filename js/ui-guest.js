@@ -1,5 +1,5 @@
-// js/ui-guest.js — ekran za gosta (g.html?id=<peerId>&sto=<broj>).
-// Gost samo šalje ZAHTEVE. Jedini izuzetak je glas: prikazuje se odmah, a vraća se ako DJ odbije.
+// js/ui-guest.js — ekran za gosta (g.html?s=<id nastupa>&sto=<broj>&a=<adresa lokala>).
+// Gost samo šalje ZAHTEVE serveru. Jedini izuzetak je glas: prikazuje se odmah, a vraća se ako server odbije.
 import { h, $, show, render, snackbar, icon } from './dom.js';
 import { createStore } from './storage.js';
 import { ClientNet } from './net.js';
@@ -10,7 +10,10 @@ import * as L from './logic.js';
 import { fullscreenOnFirstTap } from './fullscreen.js';
 
 const params = new URLSearchParams(location.search);
-const hostId = params.get('id') || '';
+const sessionId = params.get('s') || '';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// Stalna adresa lokala (/a/<org>[/<lokacija>]) sa koje je gost došao: tu čeka sledeći nastup.
+const backPath = /^\/a\/[a-z0-9-]{2,40}(\/[a-z0-9-]{2,40})?$/.test(params.get('a') || '') ? params.get('a') : '';
 
 const store = createStore({
   onProblem: () => snackbar('Pregledač ne čuva podatke. Ne osvežavaj stranicu.', { timeout: 7000 }),
@@ -145,17 +148,23 @@ const PILL = {
   connecting: ['st-warn', 'Povezivanje…'],
   connected: ['st-ok', 'Povezan'],
   reconnecting: ['st-warn', 'Veza prekinuta, pokušavam ponovo…'],
-  'dj-away': ['st-warn', 'DJ panel nije na vezi'],
   'not-live': ['st-idle', 'DJ ne nastupa'],
+  unavailable: ['st-idle', 'Trenutno nedostupno'],
   'server-down': ['st-err', 'Server nedostupan'],
 };
 
-function setNotice(name, title, text, spinning = false) {
+function setNotice(name, title, text, spinning = false, link = null) {
   const box = $('#notice-icon');
   render(box, icon(name));
   box.classList.toggle('is-spinning', spinning);
   $('#notice-title').textContent = title;
   $('#notice-text').textContent = text;
+  const a = $('#notice-link');
+  if (link) {
+    a.href = link.href;
+    a.textContent = link.text;
+  }
+  show(a, !!link);
   show($('#notice'), true);
 }
 
@@ -166,21 +175,25 @@ function onStatus(s) {
 
   const banner = $('#conn-banner');
   let bannerText = '';
-  if (s === 'not-live') {
+  if (s === 'not-live' || s === 'unavailable') {
+    const wasLive = everState;
     everState = false;
     pub = null;
     show($('#main'), false);
     closeBoost();
-    setNotice('record', 'DJ trenutno ne nastupa', 'Stranica će se sama uključiti kad krene svirka.');
+    const back = backPath ? { href: backPath, text: 'Sledeći nastup' } : null;
+    if (s === 'unavailable') setNotice('record', 'Trenutno nedostupno', 'Predlozi pesama trenutno ne rade.', false, back);
+    else if (wasLive) setNotice('record', 'Nastup je završen', 'Hvala što si bio sa nama.', false, back);
+    else setNotice('record', 'DJ trenutno ne nastupa', backPath ? 'Stranica lokala se sama uključuje kad krene svirka.' : '', false, back);
+    // Sa stalnog QR-a: vrati gosta na stranicu lokala, koja čeka sledeći nastup.
+    if (backPath && !wasLive) setTimeout(() => location.replace(backPath + (tableFromUrl ? `?sto=${tableFromUrl}` : '')), 4000);
   } else if (s === 'connected') {
     if (everState) show($('#notice'), false);
   } else if (!everState) {
     if (s === 'server-down') setNotice('wifi-off', 'Nema veze', 'Proveri internet na telefonu. Pokušavam ponovo.');
-    else if (s === 'dj-away') setNotice('record', 'DJ panel nije na vezi', 'Lista se pojavljuje čim se DJ vrati.');
     else setNotice('record', 'Povezivanje…', '', true);
   } else {
     if (s === 'reconnecting') bannerText = 'Veza prekinuta, pokušavam ponovo…';
-    else if (s === 'dj-away') bannerText = 'DJ panel trenutno nije na vezi. Predlozi rade čim se vrati.';
     else if (s === 'server-down') bannerText = 'Nema veze. Pokušavam ponovo…';
     else if (s === 'connecting') bannerText = 'Povezivanje…';
   }
@@ -513,7 +526,7 @@ async function sendBoost(e) {
   if (!boostTarget) return;
   const code = $('#boost-code').value;
   if (!L.normalizeCode(code)) {
-    $('#boost-msg').textContent = 'Upiši kod sa šanka.';
+    $('#boost-msg').textContent = 'Upiši kod sa kupona.';
     return;
   }
   const checked = document.querySelector('input[name="ded"]:checked');
@@ -610,10 +623,10 @@ function wire() {
 }
 
 function init() {
-  if (!L.isValidHostId(hostId)) {
+  if (!UUID_RE.test(sessionId)) {
     $('#status-pill').className = 'status status-compact st-err';
     $('#status-text').textContent = 'Neispravan link';
-    setNotice('qr', 'Link nije ispravan', 'Skeniraj ponovo QR kod sa stola.');
+    setNotice('qr', 'Link nije ispravan', 'Skeniraj ponovo QR kod sa stola.', false, backPath ? { href: backPath, text: 'Stranica lokala' } : null);
     return;
   }
   $('#table-label').textContent = table ? `Sto ${table}` : '';
@@ -621,7 +634,7 @@ function init() {
   wire();
   fullscreenOnFirstTap();
   setNotice('record', 'Povezivanje…', '', true);
-  net = new ClientNet({ hostId, role: 'guest', table: () => table || null });
+  net = new ClientNet({ sessionId, role: 'guest', table: () => table || null });
   net.on('status', onStatus);
   net.on('message', onMessage);
   net.on('libError', () => showFatal('Ne mogu da učitam aplikaciju', libErrorText()));

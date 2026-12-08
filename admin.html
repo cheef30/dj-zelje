@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="sr-Latn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f0d0b">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Administracija · DJ Želje</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/style.css">
+  <script type="module" src="/js/ui-admin.js"></script>
+</head>
+<body class="page-admin">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name">DJ Želje</span>
+      <span class="brand-sub" id="who">Administracija</span>
+    </div>
+    <button class="btn btn-quiet btn-small" type="button" id="logout-btn" hidden>Odjavi se</button>
+  </header>
+
+  <main id="app" class="wrap wrap-wide">
+    <noscript><div class="banner banner-err">Uključi JavaScript.</div></noscript>
+
+    <section class="notice" id="loading">
+      <div class="notice-icon is-spinning" aria-hidden="true"><svg class="i" aria-hidden="true" focusable="false"><use href="/icons.svg#i-record"/></svg></div>
+      <h1>Učitavanje…</h1>
+    </section>
+
+    <section class="setup" id="login" hidden>
+      <h1>Prijava</h1>
+      <form id="login-form">
+        <div class="field">
+          <label for="login-email">Mejl</label>
+          <input type="email" id="login-email" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label for="login-pass">Lozinka</label>
+          <input type="password" id="login-pass" autocomplete="current-password" required>
+        </div>
+        <p class="msg-err" id="login-error" role="alert"></p>
+        <div class="row admin-form-actions">
+          <button class="btn btn-play btn-big" type="submit" id="login-btn">Prijavi se</button>
+          <button class="btn btn-quiet" type="button" id="forgot-btn">Zaboravljena lozinka</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="setup" id="setpass" hidden>
+      <h1>Nova lozinka</h1>
+      <form id="setpass-form">
+        <input type="email" autocomplete="username" id="setpass-user" hidden>
+        <div class="field">
+          <label for="setpass-pass">Nova lozinka (bar 10 znakova)</label>
+          <input type="password" id="setpass-pass" autocomplete="new-password" minlength="10" required>
+        </div>
+        <p class="msg-err" id="setpass-error" role="alert"></p>
+        <div class="row admin-form-actions">
+          <button class="btn btn-play btn-big" type="submit" id="setpass-btn">Sačuvaj lozinku</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="notice" id="denied" hidden>
+      <div class="notice-icon" aria-hidden="true"><svg class="i" aria-hidden="true" focusable="false"><use href="/icons.svg#i-ban"/></svg></div>
+      <h1>Nemaš pristup</h1>
+      <p>Ovaj nalog nema administratorska prava.</p>
+    </section>
+
+    <div id="admin" hidden>
+      <nav class="admin-tabs" id="tabs" aria-label="Odeljci">
+        <a href="#uzivo" data-tab="uzivo">Uživo</a>
+        <a href="#nastupi" data-tab="nastupi">Nastupi</a>
+        <a href="#organizacije" data-tab="organizacije">Organizacije</a>
+        <a href="#djevi" data-tab="djevi">DJ-evi</a>
+        <a href="#kuponi" data-tab="kuponi">Kuponi</a>
+        <a href="#audit" data-tab="audit">Audit</a>
+      </nav>
+      <div id="view" aria-live="polite"></div>
+    </div>
+  </main>
+</body>
+</html>

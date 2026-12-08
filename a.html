@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="sr-Latn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f0d0b">
+  <meta name="robots" content="noindex">
+  <title>DJ Želje</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="preload" href="/fonts/sofia-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="stylesheet" href="/css/style.css">
+  <script type="module" src="/js/ui-landing.js"></script>
+</head>
+<body class="page-guest page-landing">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name" id="org-name">DJ Želje</span>
+      <span class="brand-sub" id="loc-name"></span>
+    </div>
+  </header>
+
+  <main id="app" class="wrap">
+    <noscript><div class="banner banner-err">Uključi JavaScript.</div></noscript>
+
+    <section class="notice" id="notice" aria-live="polite">
+      <div class="notice-icon is-spinning" id="notice-icon" aria-hidden="true"><svg class="i" aria-hidden="true" focusable="false"><use href="/icons.svg#i-record"/></svg></div>
+      <h1 id="notice-title">Učitavanje…</h1>
+      <p id="notice-text"></p>
+      <p class="landing-next" id="next" hidden></p>
+      <button class="btn btn-ghost" type="button" id="retry" hidden>Probaj ponovo</button>
+    </section>
+
+    <section class="landing-pick" id="pick" hidden aria-labelledby="pick-h">
+      <h1 id="pick-h">Izaberi nastup</h1>
+      <p class="muted">Večeras svira više DJ-eva. Izaberi gde si.</p>
+      <ul class="list landing-list" id="pick-list"></ul>
+    </section>
+  </main>
+</body>
+</html>

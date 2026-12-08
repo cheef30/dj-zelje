@@ -1,7 +1,9 @@
-// js/host.js — „mozak” DJ panela: stanje, čuvanje, provera zahteva, slanje stanja.
-// Ne dira DOM. UI (ui-dj.js) samo poziva metode i sluša onChange/onStatus.
+// js/host.js — „mozak” DJ panela. Ne dira DOM: UI (ui-dj.js) poziva metode i sluša onChange/onStatus.
+//  * Host       — DEMO: celo stanje u memoriji ovog taba (js/logic.js), TV preko BroadcastChannel-a.
+//  * CloudHost  — pravi nastup: sudija je server (RPC), stanje stiže preko DjNet-a (js/net.js).
+// Oba imaju iste metode i isti oblik stanja, pa ui-dj.js ne zna razliku.
 import * as L from './logic.js';
-import { HostNet, DEMO_CHANNEL } from './net.js';
+import { DjNet, DEMO_CHANNEL } from './net.js';
 import { NET } from './config.js';
 import { randInt } from './storage.js';
 
@@ -97,17 +99,10 @@ export class Host {
     return this._startNet();
   }
 
+  /** Demo radi bez mreže: „uživo” je odmah, TV dobija stanje preko BroadcastChannel-a. */
   _startNet() {
-    if (this.net) return Promise.resolve();
-    this._setStatus('connecting');
-    const net = new HostNet(this.peerId);
-    this.net = net;
-    net.on('status', (s) => this._setStatus(s));
-    net.on('request', (row) => this._onRequest(row));
-    net.start({ name: this.state.name, pub: L.publicState(this.state, Date.now(), 'guest') });
-    // Gosti koji se dugo nisu javili prestaju da se broje.
-    clearInterval(this._peopleTimer);
-    this._peopleTimer = setInterval(() => this.onPeople(), 30000);
+    this._setStatus('live');
+    this._postDemoTv();
     return Promise.resolve();
   }
 
@@ -116,20 +111,12 @@ export class Host {
     this.onStatus(s);
   }
 
-  retryNet() {
-    if (this.net) this.net.retryNow();
-  }
+  retryNet() {}
 
-  revive() {
-    if (this.net) this.net.revive();
-  }
+  revive() {}
 
   /** Kraj nastupa: poruka svima, uništi peer, arhiviraj listu. Kodovi ostaju. */
   async end() {
-    if (this.net) {
-      await this.net.stop();
-      this.net = null;
-    }
     if (this.bc) this.bc.postMessage({ t: 'session_ended' });
     clearInterval(this._peopleTimer);
     this.metas.clear();
@@ -181,73 +168,14 @@ export class Host {
     this._lastFlush = Date.now();
     if (!this.state.active) return;
     const now = Date.now();
-    const pub = L.publicState(this.state, now, 'guest');
-    if (this.net) this.net.publish({ name: this.state.name, pub });
     this._postDemoTv();
+    void now;
   }
 
   _postDemoTv() {
     if (!this.bc || !this.state.active) return;
     const s = L.publicState(this.state, Date.now(), 'tv');
     this.bc.postMessage({ t: 'state', seq: ++this._seq, s, pid: this.netStatus === 'live' ? this.peerId : null });
-  }
-
-  // ---- zahtevi gostiju (redovi iz tabele requests) -------------------------
-
-  _onRequest(row) {
-    const now = Date.now();
-    const uid = typeof row.guest === 'string' ? row.guest : '';
-    const body = row.body && typeof row.body === 'object' ? row.body : null;
-    if (!uid || !body) {
-      this.net.answer(row.id, { ok: false, msg: L.MSG.badInput });
-      return;
-    }
-    let meta = this.metas.get(uid);
-    if (!meta) {
-      meta = { role: 'guest', table: null, lastSeen: 0, rate: [] };
-      this.metas.set(uid, meta);
-    }
-    const table = Number.isInteger(row.tbl) && row.tbl >= 1 && row.tbl <= L.LIMITS.MAX_TABLE ? row.tbl : null;
-    const wasHere = now - meta.lastSeen < NET.peopleWindow;
-    meta.lastSeen = now;
-    meta.table = table;
-    // Ograničenje brzine po uređaju (baza ima i svoje, grublje).
-    if (!L.allowRate(meta.rate, now, L.LIMITS.MSG_RATE_MAX, L.LIMITS.MSG_RATE_WINDOW_MS)) {
-      this.net.answer(row.id, { ok: false, msg: 'Previše zahteva. Sačekaj par sekundi.' });
-      return;
-    }
-
-    if (body.t === 'hello') {
-      const msg = L.validateGuestMessage(Object.assign({}, body, body.role === 'guest' ? { gid: uid, table } : {}), null);
-      if (!msg) {
-        this.net.answer(row.id, { ok: false, msg: L.MSG.badInput });
-        return;
-      }
-      meta.role = msg.role;
-      if (msg.role === 'guest') {
-        const isNew = !this.state.guests[uid];
-        L.registerGuest(this.state, uid, now);
-        if (isNew) this._changed();
-        this.net.answer(row.id, { ok: true, me: L.personalState(this.state, uid, now) });
-      } else {
-        this.net.answer(row.id, { ok: true });
-      }
-      if (!wasHere) this.onPeople();
-      return;
-    }
-    if (meta.role !== 'guest') {
-      this.net.answer(row.id, { ok: false, msg: L.MSG.badInput }); // TV je read-only
-      return;
-    }
-    const msg = L.validateGuestMessage(Object.assign({}, body, { rid: `r${row.id}` }), 'guest');
-    if (!msg) {
-      this.net.answer(row.id, { ok: false, msg: L.MSG.badInput });
-      return;
-    }
-    if (!wasHere) this.onPeople();
-    const res = L.applyGuestRequest(this.state, this.codes, { gid: uid, table }, msg, now);
-    if (res.changed) this._changed({ codes: !!res.codesChanged });
-    this.net.answer(row.id, { ok: !!res.ok, msg: res.msg || '', me: L.personalState(this.state, uid, now) });
   }
 
   /** Demo: simulirani gost prolazi kroz ISTU validaciju i logiku, bez mreže. */
@@ -357,5 +285,192 @@ export class Host {
     this.codes = L.createCodeStore();
     this.saveCodes();
     this.onChange();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// CloudHost — pravi nastup. Sudija je server; ovde je samo poslednje stanje sa servera
+// i akcije DJ-a (RPC dj_action). Akcije se odmah prikazuju lokalno, a server ih potvrđuje
+// novim stanjem za ~100–300 ms (ako ih odbije, stanje se vraća na serversko).
+// ---------------------------------------------------------------------------
+
+export class CloudHost {
+  /**
+   * @param {object} o
+   * @param {object} o.sb          Supabase klijent (prijavljen DJ)
+   * @param {Function} o.onChange  posle svake promene stanja
+   * @param {Function} o.onStatus  (status) veza: connecting | live | reconnecting | server-down | ended
+   * @param {Function} o.onError   (poruka) akcija nije prošla
+   */
+  constructor({ sb, onChange, onStatus, onError }) {
+    this.sb = sb;
+    this.onChange = onChange || (() => {});
+    this.onStatus = onStatus || (() => {});
+    this.onError = onError || (() => {});
+    this.net = null;
+    this.state = null;
+    this.netStatus = 'idle';
+    this.sessionId = null;
+    this.demo = false;
+  }
+
+  get active() {
+    return !!(this.state && this.state.active);
+  }
+
+  /** Poveži panel sa nastupom (posle „Počni nastup” ili posle osvežavanja stranice). */
+  attach(sessionId) {
+    this.detach();
+    this.sessionId = sessionId;
+    const net = new DjNet(this.sb, sessionId);
+    this.net = net;
+    net.on('state', (st) => {
+      this.state = st;
+      this.onChange();
+    });
+    net.on('status', (s) => {
+      this.netStatus = s;
+      this.onStatus(s);
+    });
+    net.start();
+  }
+
+  detach() {
+    if (this.net) this.net.stop();
+    this.net = null;
+    this.state = null;
+    this.sessionId = null;
+    this.netStatus = 'idle';
+  }
+
+  people() {
+    const p = this.state && this.state.people;
+    return { guests: (p && p.guests) || 0, tv: (p && p.tv) || 0 };
+  }
+
+  retryNet() {
+    if (this.net) this.net.revive();
+  }
+
+  revive() {
+    if (this.net) this.net.revive();
+  }
+
+  _find(id) {
+    return this.state ? L.findItem(this.state, id) : null;
+  }
+
+  /** Lokalna izmena odmah (server šalje pravo stanje odmah posle). */
+  _local(fn) {
+    if (!this.state) return;
+    fn(this.state);
+    this.onChange();
+  }
+
+  async _act(name, args, failMsg) {
+    if (!this.net) return { ok: false };
+    const r = await this.net.action(name, args);
+    if (!r.ok && failMsg) this.onError(r.error ? 'Nema veze sa serverom. Pokušaj ponovo.' : failMsg);
+    if (!r.ok) this.net.refresh();
+    return r;
+  }
+
+  /** Pušteno. Vraća snimak za „Poništi” ({ item }) ili null. */
+  played(id) {
+    const item = this._find(id);
+    if (!item) return null;
+    this._local((st) => {
+      st.queue = st.queue.filter((x) => x.id !== id);
+      st.nowPlaying = { id: item.id, artist: item.artist, title: item.title, cover: item.cover, at: Date.now(), boosted: item.boostAt > 0 };
+    });
+    this._act('play', { id }, 'Pesma nije označena kao puštena.');
+    return { item };
+  }
+
+  /** Vraća Promise<boolean>. */
+  async undoPlayed(snap) {
+    if (!snap || !snap.item) return false;
+    const r = await this._act('undo_play', { id: snap.item.id });
+    return !!r.ok;
+  }
+
+  reject(id) {
+    const item = this._find(id);
+    if (!item) return null;
+    this._local((st) => {
+      st.queue = st.queue.filter((x) => x.id !== id);
+    });
+    this._act('reject', { id }, 'Pesma nije odbijena.');
+    return { item };
+  }
+
+  async undoReject(snap) {
+    if (!snap || !snap.item) return false;
+    const r = await this._act('undo_reject', { id: snap.item.id });
+    return !!r.ok;
+  }
+
+  banSong(id) {
+    const item = this._find(id);
+    if (!item) return null;
+    this._local((st) => {
+      st.queue = st.queue.filter((x) => x.id !== id);
+    });
+    this._act('ban_song', { id }, 'Zabrana nije sačuvana.');
+    return item;
+  }
+
+  /** Vraća Promise<broj sklonjenih pesama>. */
+  async banArtist(name) {
+    const r = await this._act('ban_artist', { artist: String(name || '') }, 'Zabrana nije sačuvana.');
+    return r.ok ? r.n : 0;
+  }
+
+  unban(index) {
+    const b = this.state && this.state.banned[index];
+    if (!b) return;
+    this._local((st) => {
+      st.banned = st.banned.filter((x) => x !== b);
+    });
+    this._act('unban', { ban: b.id }, 'Zabrana nije uklonjena.');
+  }
+
+  approveDed(id) {
+    this._local((st) => {
+      const it = L.findItem(st, id);
+      if (it && it.ded) it.ded.status = 'approved';
+    });
+    this._act('ded_approve', { id }, 'Posveta nije odobrena.');
+  }
+
+  rejectDed(id) {
+    this._local((st) => {
+      const it = L.findItem(st, id);
+      if (it && it.ded) it.ded.status = 'rejected';
+    });
+    this._act('ded_reject', { id }, 'Posveta nije odbijena.');
+  }
+
+  setPaused(p) {
+    this._local((st) => {
+      st.paused = !!p;
+    });
+    this._act('pause', { paused: !!p }, 'Pauza nije sačuvana.');
+  }
+
+  setMaxPerHour(n) {
+    this._act('settings', { maxPerHour: Number(n) }, 'Podešavanje nije sačuvano.');
+  }
+
+  setCooldown(n) {
+    this._act('settings', { cooldownMin: Number(n) }, 'Podešavanje nije sačuvano.');
+  }
+
+  /** Kraj nastupa. Vraća Promise<boolean>. */
+  async end() {
+    const r = await this._act('end', {}, 'Nastup nije završen. Pokušaj ponovo.');
+    if (r.ok) this.detach();
+    this.onChange();
+    return !!r.ok;
   }
 }

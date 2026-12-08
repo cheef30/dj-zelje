@@ -38,7 +38,7 @@
 
     <div class="banner banner-warn" id="storage-warning" hidden>
       <svg class="i" aria-hidden="true" focusable="false"><use href="./icons.svg#i-alert"/></svg>
-      <span>Pregledač ne čuva podatke. Lista i kodovi nestaju ako osvežiš stranicu.</span>
+      <span>Pregledač ne čuva podatke. Demo lista nestaje ako osvežiš stranicu.</span>
     </div>
 
     <section class="setup" id="blocked" hidden>
@@ -59,19 +59,53 @@
       <div class="demo-phone" id="demo-phone"></div>
     </section>
 
+    <section class="setup" id="login" hidden>
+      <h1>Prijava za DJ-eve</h1>
+      <form id="login-form">
+        <div class="field">
+          <label for="login-email">Mejl</label>
+          <input type="email" id="login-email" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label for="login-pass">Lozinka</label>
+          <input type="password" id="login-pass" autocomplete="current-password" required>
+        </div>
+        <p class="msg-err" id="login-error" role="alert" hidden></p>
+        <button class="btn btn-play btn-big btn-block" type="submit" id="login-btn" style="margin-top:var(--s4)">Prijavi se</button>
+      </form>
+    </section>
+
     <section class="setup" id="setup" hidden>
       <h1>Novi nastup</h1>
+      <p class="muted" id="setup-who"></p>
       <form id="setup-form" autocomplete="off">
-        <div class="field">
-          <label for="setup-name">Ime nastupa ili lokala</label>
-          <input type="text" id="setup-name" maxlength="80" placeholder="Pab Sidro – DJ Marko" required>
-          <p class="warn-line" id="name-warn" hidden><svg class="i" aria-hidden="true" focusable="false"><use href="./icons.svg#i-alert"/></svg><span>Novo ime menja link. QR kartice koje su već na stolovima prestaju da rade.</span></p>
+        <div class="field" id="setup-org-field">
+          <label for="setup-org">Organizacija</label>
+          <select id="setup-org"></select>
         </div>
-        <button class="btn btn-play btn-big btn-block" type="submit" style="margin-top:var(--s5)"><svg class="i i-fill" aria-hidden="true" focusable="false"><use href="./icons.svg#i-play"/></svg>Počni nastup</button>
+        <div class="field" id="setup-loc-field">
+          <label for="setup-loc">Lokacija</label>
+          <select id="setup-loc"></select>
+        </div>
+        <div class="field">
+          <label for="setup-name">Naziv nastupa</label>
+          <input type="text" id="setup-name" maxlength="80" placeholder="Petak žurka – Sidro" required>
+        </div>
+        <p class="msg-err" id="setup-error" role="alert" hidden></p>
+        <button class="btn btn-play btn-big btn-block" type="submit" id="setup-btn" style="margin-top:var(--s5)"><svg class="i i-fill" aria-hidden="true" focusable="false"><use href="./icons.svg#i-play"/></svg>Počni nastup</button>
       </form>
       <details class="plain" id="archive-box" hidden style="margin-top:var(--s6)">
         <summary>Prethodni nastupi</summary>
         <ul class="list" id="archive-list"></ul>
+      </details>
+      <details class="plain" style="margin-top:var(--s4)">
+        <summary>Nalog</summary>
+        <form class="row" id="pass-form" autocomplete="off" style="margin-top:var(--s3)">
+          <label class="visually-hidden" for="new-pass">Nova lozinka</label>
+          <input type="password" id="new-pass" minlength="8" autocomplete="new-password" placeholder="Nova lozinka (najmanje 8 znakova)" style="flex:1 1 200px;width:auto">
+          <button class="btn btn-small btn-ghost" type="submit">Promeni lozinku</button>
+        </form>
+        <button class="btn btn-small btn-quiet" type="button" id="logout-btn" style="margin-top:var(--s3)">Odjavi se</button>
       </details>
     </section>
 
@@ -104,26 +138,12 @@
         </div>
 
         <aside class="dj-side">
-          <section class="side-sec" aria-labelledby="share-h">
+          <section class="side-sec" aria-labelledby="share-h" id="share-sec">
             <h2 id="share-h">Za goste</h2>
             <div class="qr-box">
               <div id="guest-qr"></div>
               <p class="link-text" id="guest-link"></p>
             </div>
-          </section>
-
-          <section class="side-sec" aria-labelledby="codes-h">
-            <h2 id="codes-h">Boost kodovi</h2>
-            <p class="codes-stats" id="codes-stats"></p>
-            <div class="row">
-              <button class="btn btn-small btn-boost" type="button" id="gen-codes">Napravi 20 kodova</button>
-              <a class="btn btn-small btn-ghost" id="print-codes" href="./kodovi.html" target="_blank" rel="noopener"><svg class="i" aria-hidden="true" focusable="false"><use href="./icons.svg#i-print"/></svg>Štampaj</a>
-            </div>
-            <details class="plain" id="codes-details" style="margin-top:var(--s2)">
-              <summary>Svi kodovi</summary>
-              <div class="code-list" id="codes-list"></div>
-              <button class="btn btn-small btn-danger" type="button" id="clear-codes" style="margin-top:var(--s3)">Obriši sve kodove</button>
-            </details>
           </section>
 
           <section class="side-sec" aria-labelledby="stats-h">

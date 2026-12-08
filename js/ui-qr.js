@@ -1,21 +1,23 @@
-// js/ui-qr.js — kartice sa QR kodovima za stolove (qr.html?id=<peerId>).
-import { h, $, show, render, appBase } from './dom.js';
-import { createStore } from './storage.js';
+// js/ui-qr.js — kartice sa STALNIM QR kodovima za stolove (qr.html?org=<slug>&loc=<slug>&ime=<naziv>).
+// QR vodi na /a/<organizacija>[/<lokacija>]?sto=N i važi svake večeri.
+import { h, $, show, render } from './dom.js';
 import { loadQr, qrSvg } from './qr.js';
 import { libErrorText } from './loader.js';
 import * as L from './logic.js';
 
 const params = new URLSearchParams(location.search);
-const hostId = params.get('id') || '';
-const store = createStore();
+const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const org = params.get('org') || '';
+const loc = params.get('loc') || '';
 
 function venueName() {
-  // Ime dolazi iz linka u DJ panelu (prikazuje se samo kao tekst), a rezervno iz DJ-evog pregledača.
+  // Ime dolazi iz linka (prikazuje se samo kao tekst).
   const fromUrl = L.cleanText(params.get('ime') || '');
-  if (fromUrl) return fromUrl.slice(0, 80);
-  if (hostId.indexOf('djz-demo-') === 0) return 'Demo · Klub Ponoć';
-  const st = store.get('djz_state');
-  return st && typeof st.name === 'string' ? st.name : '';
+  return fromUrl ? fromUrl.slice(0, 80) : '';
+}
+
+function baseUrl() {
+  return `${location.origin}/a/${org}${loc ? `/${loc}` : ''}`;
 }
 
 function clampTable(v, fallback) {
@@ -47,7 +49,7 @@ function build() {
   const name = venueName();
   const cards = [];
   for (let n = from; n <= to; n++) {
-    const url = `${appBase()}g.html?id=${encodeURIComponent(hostId)}&sto=${n}`;
+    const url = `${baseUrl()}?sto=${n}`;
     cards.push(h('article', { class: 'table-card', dataset: { table: String(n) } },
       h('div', { class: 'tc-venue' }, name),
       h('div', { class: 'tc-table' }, `Sto ${n}`),
@@ -61,8 +63,8 @@ function build() {
 }
 
 function init() {
-  if (!L.isValidHostId(hostId)) {
-    error('Link nije ispravan. Otvori ovu stranicu preko dugmeta „QR kartice” u DJ panelu.');
+  if (!SLUG_RE.test(org) || org.length > 40 || (loc && (!SLUG_RE.test(loc) || loc.length > 40))) {
+    error('Link nije ispravan. Otvori ovu stranicu preko dugmeta „QR kartice” u DJ panelu ili u administraciji.');
     show($('#qr-form'), false);
     return;
   }

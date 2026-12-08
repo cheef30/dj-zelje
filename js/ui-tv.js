@@ -1,6 +1,6 @@
 // js/ui-tv.js — TV ekran (tv.html?id=<peerId>, ili tv.html?demo=1 za demo).
 // Read-only: šalje samo pozdrav (hello/ping), ništa drugo.
-import { h, $, show, render, appBase, icon } from './dom.js';
+import { h, $, show, render, icon } from './dom.js';
 import { ClientNet, DemoTvClient } from './net.js';
 import { loadQr, qrSvg } from './qr.js';
 import { showFatal, libErrorText } from './loader.js';
@@ -9,7 +9,15 @@ import { fullscreenOnFirstTap } from './fullscreen.js';
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.get('demo') === '1';
-let hostId = params.get('id') || '';
+const sessionId = params.get('s') || '';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Stalna adresa za goste (isti QR kao na stolovima), iz javnog stanja nastupa. */
+function guestUrl() {
+  if (DEMO || !pub || !pub.org || typeof pub.org.slug !== 'string' || !/^[a-z0-9-]{2,40}$/.test(pub.org.slug)) return '';
+  const loc = typeof pub.ls === 'string' && /^[a-z0-9-]{2,40}$/.test(pub.ls) ? `/${pub.ls}` : '';
+  return `${location.origin}/a/${pub.org.slug}${loc}`;
+}
 
 let pub = null;
 let lastSeq = 0;
@@ -91,8 +99,6 @@ function onMessage(d) {
     lastSeq = d.seq;
   }
   if (!d.s || typeof d.s !== 'object' || !Array.isArray(d.s.q)) return;
-  if (DEMO && typeof d.pid === 'string' && L.isValidHostId(d.pid)) hostId = d.pid;
-  if (DEMO && !d.pid) hostId = '';
   const first = !pub;
   pub = d.s;
   showBoard();
@@ -116,7 +122,7 @@ function renderAll(first) {
 
 /** Prazna lista → veliki QR na sredini (ako znamo link za goste). */
 function renderEmpty() {
-  const empty = !pub.q.length && !!hostId && qrOk;
+  const empty = !pub.q.length && !!guestUrl() && qrOk;
   const main = $('#app');
   main.classList.toggle('is-empty', empty);
   main.classList.toggle('no-now', !pub.np);
@@ -190,12 +196,12 @@ function renderLeader() {
 
 function renderQr() {
   const box = $('#tv-qr-box');
-  if (!hostId) {
+  const link = guestUrl();
+  if (!link) {
     show(box, false);
     qrFor = '';
     return;
   }
-  const link = `${appBase()}g.html?id=${encodeURIComponent(hostId)}`;
   if (qrFor === link) return;
   qrFor = link;
   loadQr().then(
@@ -288,20 +294,19 @@ function init() {
   setupIdle();
   bigMessage('record', 'Povezivanje…', '', true);
   if (DEMO) {
-    hostId = '';
     client = new DemoTvClient();
     client.on('status', onStatus);
     client.on('message', onMessage);
     client.start();
     return;
   }
-  if (!L.isValidHostId(hostId)) {
+  if (!UUID_RE.test(sessionId)) {
     $('#status-pill').className = 'status st-err';
     $('#status-text').textContent = 'Neispravan link';
     bigMessage('qr', 'Link nije ispravan', 'Otvori TV ekran preko dugmeta „TV ekran” u DJ panelu.');
     return;
   }
-  client = new ClientNet({ hostId, role: 'tv' });
+  client = new ClientNet({ sessionId, role: 'tv' });
   client.on('status', onStatus);
   client.on('message', onMessage);
   client.on('libError', () => showFatal('Ne mogu da učitam TV ekran', libErrorText()));

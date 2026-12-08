@@ -743,7 +743,8 @@ export function leaderboard(state, limit = LIMITS.LEADERBOARD) {
 export function sessionStats(state) {
   const top = leaderboard(state, 1)[0] || null;
   return {
-    guests: Object.keys(state.guests).length,
+    // Stanje sa servera nosi samo broj gostiju (guestsTotal), lokalno (demo) mapu gostiju.
+    guests: typeof state.guestsTotal === 'number' ? state.guestsTotal : Object.keys(state.guests).length,
     proposals: state.stats.proposals,
     boosts: state.stats.boosts,
     played: state.history.length,
