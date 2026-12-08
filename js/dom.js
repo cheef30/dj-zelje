@@ -1,5 +1,10 @@
 // js/dom.js — mali pomoćnici za DOM. NIKAD innerHTML: samo createElement i textContent.
 
+// Stara adresa (GitHub Pages) vodi na novu (Vercel), na istu stranicu sa istim parametrima.
+if (location.hostname === 'cheef30.github.io') {
+  location.replace(`https://dj-zelje.vercel.app${location.pathname.replace(/^\/dj-zelje/, '')}${location.search}${location.hash}`);
+}
+
 /**
  * h('button', { class: 'btn', onclick: fn, 'aria-label': 'x' }, 'Tekst', childEl)
  * Svi stringovi postaju tekstualni čvorovi, pa podaci gostiju ne mogu da ubace HTML.

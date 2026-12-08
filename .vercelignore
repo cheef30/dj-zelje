@@ -1,0 +1,7 @@
+tests/
+supabase/
+screenshots/
+node_modules/
+.github/
+package.json
+package-lock.json

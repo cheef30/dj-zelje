@@ -1,0 +1,23 @@
+# Besplatan Supabase projekat se pauzira posle 7 dana bez aktivnosti.
+# Ovaj posao ga „probudi” dva puta nedeljno jednim malim upitom.
+name: Supabase keepalive
+
+on:
+  schedule:
+    - cron: '17 9 * * 1,4'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ping
+        run: |
+          URL=$(grep -oP "url: '\K[^']+" js/config.js | head -1)
+          KEY=$(grep -oP "key: '\K[^']+" js/config.js | head -1)
+          curl -fsS -X POST "$URL/rest/v1/rpc/ping" -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}'
