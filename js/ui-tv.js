@@ -1,11 +1,11 @@
 // js/ui-tv.js — TV ekran (tv.html?id=<peerId>, ili tv.html?demo=1 za demo).
 // Read-only: šalje samo pozdrav (hello/ping), ništa drugo.
 import { h, $, show, render, appBase, icon } from './dom.js';
-import { ClientNet, DemoTvClient, loadPeer } from './net.js';
-import { NET } from './config.js';
+import { ClientNet, DemoTvClient } from './net.js';
 import { loadQr, qrSvg } from './qr.js';
 import { showFatal, libErrorText } from './loader.js';
 import * as L from './logic.js';
+import { fullscreenOnFirstTap } from './fullscreen.js';
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.get('demo') === '1';
@@ -63,10 +63,9 @@ const PILL = {
   connecting: ['st-warn', 'Povezivanje…'],
   connected: ['st-ok', 'Uživo'],
   reconnecting: ['st-warn', 'Ponovno povezivanje…'],
+  'dj-away': ['st-warn', 'DJ panel nije na vezi'],
   'not-live': ['st-idle', 'DJ ne nastupa'],
-  unreachable: ['st-err', 'Nema veze, pokušavam ponovo…'],
-  'server-down': ['st-err', 'Server nedostupan, pokušavam ponovo…'],
-  unsupported: ['st-err', 'Nije podržano'],
+  'server-down': ['st-err', 'Nema veze, pokušavam ponovo…'],
 };
 
 function onStatus(s) {
@@ -77,11 +76,9 @@ function onStatus(s) {
   if (s === 'not-live') {
     pub = null;
     bigMessage('record', 'DJ trenutno ne nastupa', DEMO ? 'Pokreni demo sa početne stranice.' : 'Ekran se sam uključuje kad krene svirka.');
-  } else if (s === 'unsupported') {
-    bigMessage('alert', 'Pregledač nije podržan', 'Otvori TV ekran u Chrome-u, Edge-u ili Safari-ju.');
   } else if (!pub) {
-    if (s === 'unreachable') bigMessage('wifi-off', 'Ne mogu da se povežem', 'Proveri internet na ovom uređaju. Pokušavam ponovo.');
-    else if (s === 'server-down') bigMessage('wifi-off', 'Server nije dostupan', 'Pokušavam ponovo.');
+    if (s === 'server-down') bigMessage('wifi-off', 'Nema veze', 'Proveri internet na ovom uređaju. Pokušavam ponovo.');
+    else if (s === 'dj-away') bigMessage('record', 'DJ panel nije na vezi', 'Ekran se sam uključuje kad se DJ vrati.');
     else bigMessage('record', 'Povezivanje…', '', true);
   }
 }
@@ -90,7 +87,7 @@ function onMessage(d) {
   if (!d || typeof d !== 'object' || d.t !== 'state') return;
   // Demo (BroadcastChannel) je uvek u redosledu, a DJ tab može da se osveži pa seq kreće od nule.
   if (!DEMO && typeof d.seq === 'number') {
-    if (d.seq <= lastSeq) return;
+    if (d.seq < lastSeq) return;
     lastSeq = d.seq;
   }
   if (!d.s || typeof d.s !== 'object' || !Array.isArray(d.s.q)) return;
@@ -287,6 +284,7 @@ function setupIdle() {
 
 function init() {
   setupFullscreen();
+  fullscreenOnFirstTap();
   setupIdle();
   bigMessage('record', 'Povezivanje…', '', true);
   if (DEMO) {
@@ -303,22 +301,14 @@ function init() {
     bigMessage('qr', 'Link nije ispravan', 'Otvori TV ekran preko dugmeta „TV ekran” u DJ panelu.');
     return;
   }
-  loadPeer().then(
-    () => {
-      client = new ClientNet({ hostId, backoff: NET.tvBackoff, hello: () => ({ t: 'hello', role: 'tv' }) });
-      client.on('status', onStatus);
-      client.on('message', onMessage);
-      client.on('open', () => {
-        lastSeq = 0;
-      });
-      client.start();
-    },
-    () => showFatal('Ne mogu da učitam TV ekran', libErrorText()),
-  );
+  client = new ClientNet({ hostId, role: 'tv' });
+  client.on('status', onStatus);
+  client.on('message', onMessage);
+  client.on('libError', () => showFatal('Ne mogu da učitam TV ekran', libErrorText()));
+  client.start();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && client) client.wake();
   });
-  window.addEventListener('online', () => client && client.wake());
 }
 
 init();

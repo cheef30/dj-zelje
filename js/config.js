@@ -1,13 +1,19 @@
 // js/config.js — sva mrežna podešavanja na jednom mestu.
-// Za sopstveni PeerServer ili TURN server menja se SAMO ovaj fajl.
+
+// Supabase projekat. Ključ je javni („publishable”): sme da stoji u kodu, a šta ko sme
+// da radi određuju pravila pristupa u bazi (supabase/migrations).
+export const SUPABASE = Object.freeze({
+  url: 'https://ubkfduynclshvlumpafg.supabase.co',
+  key: 'sb_publishable_Wq6koI8dtIVdPnD69U5w2A_-e7xtYz9',
+});
 
 // Spoljne biblioteke: jsdelivr, zaključana verzija + SRI heš (proveren pri izradi).
 export const LIBS = Object.freeze({
-  peerjs: {
-    name: 'PeerJS',
-    url: 'https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js',
-    integrity: 'sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu',
-    global: 'Peer',
+  supabase: {
+    name: 'Supabase',
+    url: 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js',
+    integrity: 'sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV',
+    global: 'supabase',
   },
   qrcode: {
     name: 'QR generator',
@@ -17,47 +23,15 @@ export const LIBS = Object.freeze({
   },
 });
 
-// PeerJS signalizacija: javni besplatni server (koristi se SAMO za uspostavljanje veze).
-// Za sopstveni server: promeni host/port/path/key/secure.
-export const PEER_OPTIONS = Object.freeze({
-  host: '0.peerjs.com',
-  port: 443,
-  path: '/',
-  secure: true,
-  key: 'peerjs',
-  debug: 0,
-  pingInterval: 5000,
-  config: {
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      // Javni PeerJS TURN (isti kao podrazumevani u PeerJS-u, bez garancije dostupnosti).
-      // Sledeća faza: sopstveni TURN server (npr. coturn) — dodaj ga ovde.
-      {
-        urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
-        username: 'peerjs',
-        credential: 'peerjsp',
-      },
-    ],
-    sdpSemantics: 'unified-plan',
-  },
-});
-
-// Vremena (ms) za vezu.
+// Vremena (ms).
 export const NET = Object.freeze({
-  hostHeartbeat: 5000,      // host šalje „hb” svima ako ništa drugo nije poslao
-  clientPing: 5000,         // gost/TV šalje „ping”
-  clientSilenceLimit: 15000, // gost: ako 15 s ništa ne stigne od hosta → veza je mrtva
-  hostSilenceLimit: 20000,   // host: ako 20 s ništa ne stigne od gosta → zatvori vezu
-  helloTimeout: 10000,       // host: veza mora da se predstavi u roku od 10 s
-  connectTimeout: 15000,     // gost: posle 15 s neuspeha → poruka o WiFi-ju/VPN-u
-  notLiveRetry: 20000,       // DJ ne nastupa → proveri ponovo na 20 s
-  guestBackoff: [1000, 2000, 4000, 8000, 15000],
-  tvBackoff: [1000, 2000, 4000, 8000, 15000, 30000],
+  broadcastThrottle: 1000,   // DJ objavljuje listu najviše jednom u sekundi (besplatan Realtime: 100 poruka/s)
+  requestTimeout: 8000,      // gost čeka odgovor DJ-a najviše 8 s
+  helloEvery: 120000,        // gost i TV se javljaju na 2 min (brojanje gostiju, osvežavanje limita)
+  peopleWindow: 300000,      // gost se broji kao prisutan 5 min posle poslednjeg javljanja
+  hostGrace: 4000,           // koliko klijent čeka na prisustvo DJ-a posle povezivanja
+  backlogWindow: 120000,     // DJ posle povratka obrađuje neodgovorene zahteve do 2 min stare
   serverBackoff: [2000, 4000, 8000, 15000, 30000],
-  idTakenRetry: 3000,        // ID zauzet posle osvežavanja: pokušaj na 3 s…
-  idTakenMax: 60000,         // …najduže 60 s
-  broadcastThrottle: 300,    // promene se šalju najviše jednom u 300 ms
-  requestTimeout: 8000,      // gost čeka odgovor hosta najviše 8 s
 });
 
 // Pretraga pesama.

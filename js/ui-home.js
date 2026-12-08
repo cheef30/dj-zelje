@@ -1,4 +1,7 @@
 // js/ui-home.js — početna: „Pogledaj demo” otvara TV u novom tabu i DJ panel (demo) u ovom.
+import { fullscreenOnFirstTap } from './fullscreen.js';
+
+fullscreenOnFirstTap();
 const btn = document.getElementById('demo-btn');
 if (btn) {
   btn.addEventListener('click', (e) => {

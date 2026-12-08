@@ -7,6 +7,7 @@ import { startDemo } from './demo.js';
 import { loadQr, qrSvg } from './qr.js';
 import { libErrorText } from './loader.js';
 import * as L from './logic.js';
+import { fullscreenOnFirstTap } from './fullscreen.js';
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.get('demo') === '1';
@@ -64,21 +65,15 @@ const STATUS = {
   connecting: ['st-warn', 'Povezivanje…'],
   live: ['st-ok', 'Uživo'],
   reconnecting: ['st-warn', 'Ponovno povezivanje…'],
-  'id-busy': ['st-warn', 'Ponovno povezivanje…'],
   'id-taken': ['st-err', 'Nastup je otvoren negde drugde'],
-  'server-down': ['st-err', 'Server nedostupan'],
-  unsupported: ['st-err', 'WebRTC nije podržan'],
-  error: ['st-err', 'Greška veze'],
+  'server-down': ['st-err', 'Nema veze'],
   'lib-error': ['st-err', 'Biblioteka nije učitana'],
 };
 
 const PROBLEM = {
-  'id-busy': 'Ponovo se povezujem. Server oslobađa prethodnu vezu, to traje do 60 s. Odštampani QR kodovi i dalje važe.',
-  'id-taken': 'Ovaj nastup je otvoren na drugom uređaju ili pregledaču. Zatvori ga, pa pokušaj ponovo.',
-  'server-down': 'Server za povezivanje nije dostupan. Pokušavam ponovo automatski.',
-  reconnecting: 'Veza sa serverom je prekinuta. Gosti koji su već povezani i dalje šalju predloge.',
-  unsupported: 'Ovaj pregledač ne podržava WebRTC. Koristi noviji Chrome, Safari ili Firefox.',
-  error: 'Greška pri povezivanju.',
+  'id-taken': 'Nastup sa ovim imenom je otvoren na drugom uređaju ili pregledaču. Nastavi tamo, ili završi nastup i pokreni novi sa drugim imenom.',
+  'server-down': 'Nema veze sa serverom. Lista se čuva ovde i šalje se gostima čim se veza vrati.',
+  reconnecting: 'Veza sa serverom je prekinuta. Pokušavam ponovo automatski.',
   'lib-error': `Ne mogu da učitam biblioteku za povezivanje. ${libErrorText()}`,
 };
 
@@ -89,7 +84,7 @@ function renderStatus() {
   const pill = $('#status-pill');
   pill.className = `status ${cls}`;
   let label = text;
-  if (s === 'live' || s === 'reconnecting') {
+  if (s === 'live') {
     const p = host.people();
     label += ` · ${p.guests} ${plural(p.guests, 'gost', 'gosta', 'gostiju')}`;
     if (p.tv) label += ' · TV';
@@ -109,7 +104,7 @@ function renderStatus() {
   if (DEMO && msg) msg = `Demo radi i bez interneta. Za prave telefone: ${msg}`;
   $('#net-problem-text').textContent = msg;
   show($('#net-problem'), !!msg);
-  show($('#net-retry'), s === 'id-taken' || s === 'error' || s === 'lib-error');
+  show($('#net-retry'), s === 'id-taken' || s === 'lib-error');
   scheduleRender();
 }
 
@@ -665,6 +660,7 @@ async function init() {
     $('#blocked-retry').addEventListener('click', () => location.reload());
     return;
   }
+  fullscreenOnFirstTap();
   host = new Host({ store, demo: DEMO, onChange: scheduleRender, onStatus: renderStatus, onPeople: renderStatus });
   wireControls();
 

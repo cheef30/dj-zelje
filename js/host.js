@@ -1,7 +1,7 @@
 // js/host.js — „mozak” DJ panela: stanje, čuvanje, provera zahteva, slanje stanja.
 // Ne dira DOM. UI (ui-dj.js) samo poziva metode i sluša onChange/onStatus.
 import * as L from './logic.js';
-import { HostNet, loadPeer, DEMO_CHANNEL } from './net.js';
+import { HostNet, DEMO_CHANNEL } from './net.js';
 import { NET } from './config.js';
 import { randInt } from './storage.js';
 
@@ -48,6 +48,7 @@ export class Host {
     this.net = null;
     this.netStatus = 'idle';
     this.peerId = null;
+    this.metas = new Map(); // uid → { role, table, lastSeen, rate }
     this._seq = 0;
     this._lastFlush = 0;
     this._flushTimer = null;
@@ -99,22 +100,15 @@ export class Host {
   _startNet() {
     if (this.net) return Promise.resolve();
     this._setStatus('connecting');
-    return loadPeer().then(
-      () => {
-        if (!this.state.active) return;
-        const net = new HostNet(this.peerId);
-        this.net = net;
-        net.on('status', (s) => this._setStatus(s));
-        net.on('conn', () => this.onPeople());
-        net.on('connclose', () => this.onPeople());
-        net.on('message', (meta, data) => this._onMessage(meta, data));
-        net.start();
-      },
-      (err) => {
-        this._setStatus('lib-error');
-        throw err;
-      },
-    );
+    const net = new HostNet(this.peerId);
+    this.net = net;
+    net.on('status', (s) => this._setStatus(s));
+    net.on('request', (row) => this._onRequest(row));
+    net.start({ name: this.state.name, pub: L.publicState(this.state, Date.now(), 'guest') });
+    // Gosti koji se dugo nisu javili prestaju da se broje.
+    clearInterval(this._peopleTimer);
+    this._peopleTimer = setInterval(() => this.onPeople(), 30000);
+    return Promise.resolve();
   }
 
   _setStatus(s) {
@@ -137,6 +131,8 @@ export class Host {
       this.net = null;
     }
     if (this.bc) this.bc.postMessage({ t: 'session_ended' });
+    clearInterval(this._peopleTimer);
+    this.metas.clear();
     clearTimeout(this._flushTimer);
     this._flushTimer = null;
     const { archive, next } = L.endSession(this.state, Date.now());
@@ -185,75 +181,73 @@ export class Host {
     this._lastFlush = Date.now();
     if (!this.state.active) return;
     const now = Date.now();
-    let pubGuest = null;
-    let pubTv = null;
-    if (this.net) {
-      for (const meta of this.net.conns) {
-        if (!meta.hello) continue;
-        if (meta.role === 'tv') {
-          if (!pubTv) pubTv = L.publicState(this.state, now, 'tv');
-          this.net.send(meta, { t: 'state', seq: ++this._seq, s: pubTv });
-        } else {
-          if (!pubGuest) pubGuest = L.publicState(this.state, now, 'guest');
-          this.net.send(meta, { t: 'state', seq: ++this._seq, s: pubGuest, me: L.personalState(this.state, meta.gid, now) });
-        }
-      }
-    }
-    this._postDemoTv(pubTv);
+    const pub = L.publicState(this.state, now, 'guest');
+    if (this.net) this.net.publish({ name: this.state.name, pub });
+    this._postDemoTv();
   }
 
-  _postDemoTv(pub) {
+  _postDemoTv() {
     if (!this.bc || !this.state.active) return;
-    const s = pub || L.publicState(this.state, Date.now(), 'tv');
+    const s = L.publicState(this.state, Date.now(), 'tv');
     this.bc.postMessage({ t: 'state', seq: ++this._seq, s, pid: this.netStatus === 'live' ? this.peerId : null });
   }
 
-  _sendStateTo(meta) {
+  // ---- zahtevi gostiju (redovi iz tabele requests) -------------------------
+
+  _onRequest(row) {
     const now = Date.now();
-    if (meta.role === 'tv') {
-      this.net.send(meta, { t: 'state', seq: ++this._seq, s: L.publicState(this.state, now, 'tv') });
-    } else {
-      this.net.send(meta, { t: 'state', seq: ++this._seq, s: L.publicState(this.state, now, 'guest'), me: L.personalState(this.state, meta.gid, now) });
-    }
-  }
-
-  // ---- poruke od gostiju ---------------------------------------------------
-
-  _onMessage(meta, raw) {
-    const now = Date.now();
-    // Ograničenje brzine po vezi: višak se tiho odbacuje.
-    if (!L.allowRate(meta.rate, now, L.LIMITS.MSG_RATE_MAX, L.LIMITS.MSG_RATE_WINDOW_MS)) return;
-    const msg = L.validateGuestMessage(raw, meta.hello ? meta.role : null);
-    if (!msg) return;
-
-    if (msg.t === 'hello') {
-      if (!meta.hello) {
-        meta.hello = true;
-        meta.role = msg.role;
-        meta.gid = msg.role === 'guest' ? msg.gid : null;
-      } else if (meta.role !== msg.role || (msg.role === 'guest' && meta.gid !== msg.gid)) {
-        return; // uloga i identitet se ne menjaju na istoj vezi
-      }
-      meta.table = msg.role === 'guest' ? msg.table : null;
-      if (msg.role === 'guest') {
-        const isNew = !this.state.guests[msg.gid];
-        L.registerGuest(this.state, msg.gid, now);
-        if (isNew) this._changed();
-      }
-      this.onPeople();
-      if (this.state.active) this._sendStateTo(meta);
-      else this.net.send(meta, { t: 'session_ended' });
+    const uid = typeof row.guest === 'string' ? row.guest : '';
+    const body = row.body && typeof row.body === 'object' ? row.body : null;
+    if (!uid || !body) {
+      this.net.answer(row.id, { ok: false, msg: L.MSG.badInput });
       return;
     }
-    if (!meta.hello || msg.t === 'ping') return;
-    if (meta.role !== 'guest') return; // TV je read-only
-
-    const res = L.applyGuestRequest(this.state, this.codes, { gid: meta.gid, table: meta.table }, msg, now);
-    this.net.send(meta, { t: 'res', rid: msg.rid, ok: !!res.ok, msg: res.msg || '' });
-    if (res.changed) {
-      this._changed({ codes: !!res.codesChanged });
-      this._sendStateTo(meta);
+    let meta = this.metas.get(uid);
+    if (!meta) {
+      meta = { role: 'guest', table: null, lastSeen: 0, rate: [] };
+      this.metas.set(uid, meta);
     }
+    const table = Number.isInteger(row.tbl) && row.tbl >= 1 && row.tbl <= L.LIMITS.MAX_TABLE ? row.tbl : null;
+    const wasHere = now - meta.lastSeen < NET.peopleWindow;
+    meta.lastSeen = now;
+    meta.table = table;
+    // Ograničenje brzine po uređaju (baza ima i svoje, grublje).
+    if (!L.allowRate(meta.rate, now, L.LIMITS.MSG_RATE_MAX, L.LIMITS.MSG_RATE_WINDOW_MS)) {
+      this.net.answer(row.id, { ok: false, msg: 'Previše zahteva. Sačekaj par sekundi.' });
+      return;
+    }
+
+    if (body.t === 'hello') {
+      const msg = L.validateGuestMessage(Object.assign({}, body, body.role === 'guest' ? { gid: uid, table } : {}), null);
+      if (!msg) {
+        this.net.answer(row.id, { ok: false, msg: L.MSG.badInput });
+        return;
+      }
+      meta.role = msg.role;
+      if (msg.role === 'guest') {
+        const isNew = !this.state.guests[uid];
+        L.registerGuest(this.state, uid, now);
+        if (isNew) this._changed();
+        this.net.answer(row.id, { ok: true, me: L.personalState(this.state, uid, now) });
+      } else {
+        this.net.answer(row.id, { ok: true });
+      }
+      if (!wasHere) this.onPeople();
+      return;
+    }
+    if (meta.role !== 'guest') {
+      this.net.answer(row.id, { ok: false, msg: L.MSG.badInput }); // TV je read-only
+      return;
+    }
+    const msg = L.validateGuestMessage(Object.assign({}, body, { rid: `r${row.id}` }), 'guest');
+    if (!msg) {
+      this.net.answer(row.id, { ok: false, msg: L.MSG.badInput });
+      return;
+    }
+    if (!wasHere) this.onPeople();
+    const res = L.applyGuestRequest(this.state, this.codes, { gid: uid, table }, msg, now);
+    if (res.changed) this._changed({ codes: !!res.codesChanged });
+    this.net.answer(row.id, { ok: !!res.ok, msg: res.msg || '', me: L.personalState(this.state, uid, now) });
   }
 
   /** Demo: simulirani gost prolazi kroz ISTU validaciju i logiku, bez mreže. */
@@ -273,17 +267,17 @@ export class Host {
 
   // ---- brojanje ------------------------------------------------------------
 
+  /** Koliko gostiju i TV-a se javilo u poslednjih 5 minuta. */
   people() {
-    const gids = new Set();
+    const now = Date.now();
+    let guests = 0;
     let tv = 0;
-    if (this.net) {
-      for (const meta of this.net.conns) {
-        if (!meta.hello) continue;
-        if (meta.role === 'tv') tv++;
-        else gids.add(meta.gid);
-      }
+    for (const m of this.metas.values()) {
+      if (now - m.lastSeen > NET.peopleWindow) continue;
+      if (m.role === 'tv') tv++;
+      else guests++;
     }
-    return { guests: gids.size, tv };
+    return { guests, tv };
   }
 
   // ---- akcije DJ-a -----------------------------------------------------------

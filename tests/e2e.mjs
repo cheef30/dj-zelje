@@ -1,6 +1,6 @@
-// End-to-end test (Playwright, Chromium) — ceo tok sa pravim PeerJS vezama.
+// End-to-end test (Playwright, Chromium) — ceo tok preko pravog Supabase projekta.
 // Pokretanje: 1) python -m http.server 8080   2) node tests/e2e.mjs
-// Opciono: BASE_URL=https://<korisnik>.github.io/dj-zelje/ node tests/e2e.mjs
+// Opciono: BASE_URL=https://dj-zelje.vercel.app/ node tests/e2e.mjs
 import { chromium } from 'playwright';
 import { mkdirSync } from 'node:fs';
 
@@ -44,25 +44,8 @@ function assert(cond, msg) {
 const browser = await chromium.launch({ headless: true });
 const mobile = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'sr-RS' };
 
-// Test-instrumentacija (samo u testu): window.__blackhole = true tiho guta sve WebRTC poruke,
-// bez zatvaranja veze — kao kad gost uđe u podrum ili promeni mrežu.
-function installBlackhole() {
-  window.__blackhole = false;
-  const desc = Object.getOwnPropertyDescriptor(RTCDataChannel.prototype, 'onmessage');
-  Object.defineProperty(RTCDataChannel.prototype, 'onmessage', {
-    configurable: true,
-    get() { return desc.get.call(this); },
-    set(fn) {
-      desc.set.call(this, typeof fn === 'function' ? function (e) { if (window.__blackhole) return undefined; return fn.call(this, e); } : fn);
-    },
-  });
-  const send = RTCDataChannel.prototype.send;
-  RTCDataChannel.prototype.send = function (d) { if (window.__blackhole) return undefined; return send.call(this, d); };
-}
-
 async function guestPage(hostId, table, label, extra = {}) {
   const ctx = await browser.newContext({ ...mobile, ...extra });
-  await ctx.addInitScript(installBlackhole);
   const page = watch(await ctx.newPage(), label, extra.allowConsole ? { allow: extra.allowConsole } : {});
   await page.goto(`${BASE}g.html?id=${hostId}${table ? `&sto=${table}` : ''}`);
   return { ctx, page };
@@ -71,6 +54,14 @@ async function guestPage(hostId, table, label, extra = {}) {
 async function waitGuestConnected(page, timeout = 45000) {
   await page.locator('#status-text', { hasText: 'Povezan' }).waitFor({ timeout });
   await page.locator('#main').waitFor({ state: 'visible', timeout });
+}
+
+/** DJ broji bar `n` gostiju (gosti iz drugih koraka mogu da se broje još 5 min). */
+async function djGuestsAtLeast(n, timeout = 30000) {
+  await dj.waitForFunction((min) => {
+    const m = document.querySelector('#status-text').textContent.match(/(\d+) gost/);
+    return m && Number(m[1]) >= min;
+  }, n, { timeout });
 }
 
 async function snack(page, text, timeout = 10000) {
@@ -156,7 +147,7 @@ await step('TV i 3 gosta se povezuju', async () => {
   assert(tvText.includes('TV'), `DJ status: ${tvText}`);
 });
 
-await step('Isti nastup otvoren na drugom uređaju → „Ponovno povezivanje…” na 3 s, posle 60 s jasna poruka', async () => {
+await step('Isti nastup otvoren na drugom uređaju → jasna poruka, original radi dalje', async () => {
   const saved = await dj.evaluate(() => ({ s: localStorage.getItem('djz_state'), r: localStorage.getItem('djz_peer_rand') }));
   const ctxB = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await ctxB.addInitScript((d) => {
@@ -166,63 +157,54 @@ await step('Isti nastup otvoren na drugom uređaju → „Ponovno povezivanje…
       sessionStorage.setItem('seeded', '1');
     }
   }, saved);
-  const pB = watch(await ctxB.newPage(), 'dj-duplicate');
-  const t0 = Date.now();
+  // 403 je očekivan: baza odbija preuzimanje tuđeg nastupa.
+  const pB = watch(await ctxB.newPage(), 'dj-duplicate', { allow: [/status of 403/] });
   await pB.goto(`${BASE}dj.html`);
-  await pB.locator('#status-text', { hasText: 'Ponovno povezivanje…' }).waitFor({ timeout: 20000 });
-  await pB.locator('#net-problem-text', { hasText: 'odštampani QR kodovi i dalje važe' }).waitFor();
+  await pB.locator('#status-text', { hasText: 'Nastup je otvoren negde drugde' }).waitFor({ timeout: 30000 });
+  await pB.locator('#net-problem-text', { hasText: 'otvoren na drugom uređaju' }).waitFor();
+  await pB.locator('#net-retry').waitFor({ state: 'visible' });
   const link = await pB.locator('#guest-link').innerText();
   assert(new URL(link).searchParams.get('id') === hostId, 'drugi uređaj je promenio ID');
-  await pB.locator('#status-text', { hasText: 'Nastup je otvoren negde drugde' }).waitFor({ timeout: 80000 });
-  const waited = Date.now() - t0;
-  assert(waited >= 59000, `odustao posle ${waited} ms (treba ~60 s)`);
-  await pB.locator('#net-retry').waitFor({ state: 'visible' });
-  console.log(`   odustao od ponovnih pokušaja posle ${waited} ms`);
   await ctxB.close();
   // Originalni DJ i gosti rade bez prekida.
   await dj.locator('#status-text', { hasText: 'Uživo' }).waitFor();
   for (const g of guests) await waitGuestConnected(g.page, 5000);
 });
 
-await step('Signalni server nedostupan → jasna poruka i ponovni pokušaji (DJ i gost)', async () => {
+await step('Server nedostupan → jasna poruka, ponovni pokušaji i povratak (DJ i gost)', async () => {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   let attempts = 0;
-  await ctx.routeWebSocket(/peerjs/, (ws) => { attempts++; ws.close({ code: 1011, reason: 'test' }); });
-  const p = watch(await ctx.newPage(), 'dj-nosignal');
+  let blocked = true;
+  await ctx.route(/supabase\.co/, (r) => {
+    if (!blocked) return r.continue();
+    attempts++;
+    return r.abort();
+  });
+  await ctx.routeWebSocket(/supabase\.co/, (ws) => {
+    if (blocked) ws.close({ code: 1011, reason: 'test' });
+    else ws.connectToServer();
+  });
+  const allow = { allow: [/Failed to load resource/, /ERR_FAILED/, /WebSocket/] };
+  const p = watch(await ctx.newPage(), 'dj-noserver', allow);
   await p.goto(`${BASE}dj.html`);
   await p.locator('#setup-name').fill('Test Bez Servera');
   await p.locator('#setup-form button[type=submit]').click();
-  await p.locator('#status-text', { hasText: 'Server nedostupan' }).waitFor({ timeout: 30000 });
-  await p.locator('#net-problem-text', { hasText: 'Pokušavam ponovo automatski' }).waitFor();
-  const g = watch(await ctx.newPage(), 'guest-nosignal');
+  await p.locator('#status-text', { hasText: 'Nema veze' }).waitFor({ timeout: 30000 });
+  await p.locator('#net-problem-text', { hasText: 'Nema veze sa serverom' }).waitFor();
+  const g = watch(await ctx.newPage(), 'guest-noserver', allow);
   await g.setViewportSize({ width: 390, height: 844 });
   await g.goto(`${BASE}g.html?id=${hostId}&sto=5`);
-  await g.locator('#notice-title', { hasText: 'Server nije dostupan' }).waitFor({ timeout: 30000 });
+  await g.locator('#notice-title', { hasText: 'Nema veze' }).waitFor({ timeout: 30000 });
   const before = attempts;
   await sleep(9000);
   assert(attempts > before, `nema novih pokušaja (${before} → ${attempts})`);
-  await ctx.close();
-});
-
-await step('WebRTC ne uspe (strogi NAT) → posle 15 s poruka o WiFi-ju/VPN-u', async () => {
-  const ctx = await browser.newContext(mobile);
-  await ctx.addInitScript(() => {
-    const Orig = window.RTCPeerConnection;
-    function Blocked(cfg, ...rest) {
-      return new Orig(Object.assign({}, cfg || {}, { iceServers: [], iceTransportPolicy: 'relay' }), ...rest);
-    }
-    Blocked.prototype = Orig.prototype;
-    Object.setPrototypeOf(Blocked, Orig);
-    window.RTCPeerConnection = Blocked;
-  });
-  const p = watch(await ctx.newPage(), 'guest-nowebrtc');
-  const t0 = Date.now();
-  await p.goto(`${BASE}g.html?id=${hostId}&sto=6`);
-  await p.locator('#notice-text', { hasText: 'Probaj preko WiFi-ja lokala ili isključi VPN.' }).waitFor({ timeout: 30000 });
-  const ms = Date.now() - t0;
-  assert(ms >= 14000, `poruka prerano (${ms} ms)`);
-  await p.screenshot({ path: `${SHOTS}/guest-webrtc-fail.png` });
-  console.log(`   poruka posle ${ms} ms`);
+  // Server se vrati: oba se sama povežu.
+  blocked = false;
+  await p.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 45000 });
+  await waitGuestConnected(g, 45000);
+  await p.locator('#end-btn').click();
+  await p.locator('.modal button', { hasText: 'Završi nastup' }).click();
+  await p.locator('#setup').waitFor({ state: 'visible', timeout: 10000 });
   await ctx.close();
 });
 
@@ -437,97 +419,95 @@ await step('Snimci ekrana: gost 390×844 i TV 1920×1080', async () => {
   assert(!small.length, `premale dodirne površine: ${JSON.stringify(small)}`);
 });
 
-await step('Gostu pukne veza (mreža tiho umre) → otkrivanje i automatsko ponovno povezivanje', async () => {
+await step('Gost ostane bez interneta → poruka, pa automatski povratak', async () => {
   const p = guests[2].page;
   const t0 = Date.now();
-  await p.evaluate(() => { window.__blackhole = true; });
-  // Gost mora sam da primeti tišinu (15 s) i prikaže stanje prekida.
-  await p.locator('#status-text', { hasText: 'Veza prekinuta, pokušavam ponovo…' }).waitFor({ timeout: 25000 });
-  const detectMs = Date.now() - t0;
-  assert(detectMs >= 14000, `prekid otkriven prebrzo (${detectMs} ms)`);
+  await guests[2].ctx.setOffline(true);
+  await p.locator('#status-text', { hasText: 'Veza prekinuta, pokušavam ponovo…' }).waitFor({ timeout: 15000 });
   await p.locator('#conn-banner', { hasText: 'Veza prekinuta' }).waitFor({ state: 'visible' });
-  await p.evaluate(() => { window.__blackhole = false; });
+  // Dok je van mreže, ništa ne može da se pošalje.
+  assert(await p.locator('#queue button[data-action=vote]').first().isDisabled(), 'glas radi bez interneta');
+  await guests[2].ctx.setOffline(false);
   await waitGuestConnected(p, 60000);
-  console.log(`   prekid otkriven posle ${detectMs} ms, ponovo povezan posle ${Date.now() - t0} ms`);
-  // Posle povezivanja host šalje kompletno stanje; gost može odmah da glasa.
+  console.log(`   ponovo povezan posle ${Date.now() - t0} ms`);
   await p.locator('#now-playing', { hasText: 'Lutka sa naslovne strane' }).waitFor({ timeout: 5000 });
   await p.locator('#conn-banner').waitFor({ state: 'hidden', timeout: 5000 });
   const row = p.locator('#queue li', { hasText: guests[0].title });
   const pressed = await row.locator('button[data-action=vote]').getAttribute('aria-pressed');
   await row.locator('button[data-action=vote]').click();
   await row.locator(`button[data-action=vote][aria-pressed=${pressed === 'true' ? 'false' : 'true'}]`).waitFor({ timeout: 8000 });
-  // Host je zatvorio mrtvu vezu (20 s tišine): i dalje tačno 3 gosta.
-  await dj.locator('#status-text', { hasText: '3 gosta' }).waitFor({ timeout: 30000 });
+  await djGuestsAtLeast(3);
 });
 
-await step('30 istovremenih simuliranih konekcija (grupisano slanje, mala poruka)', async () => {
+await step('30 gostiju istovremeno: pozdrav, predlog i nalet glasova', async () => {
   const ctx = await browser.newContext();
   const p = watch(await ctx.newPage(), 'load30');
   await p.goto(`${BASE}index.html`);
-  await p.addScriptTag({ url: 'https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js' });
-  const stats = await p.evaluate(async ({ hostId, n }) => {
+  const cfg = await p.evaluate(async () => {
+    const m = await import('./js/config.js');
+    return { url: m.SUPABASE.url, key: m.SUPABASE.key, lib: m.LIBS.supabase.url };
+  });
+  await p.addScriptTag({ url: cfg.lib });
+  const stats = await p.evaluate(async ({ hostId, n, url, key }) => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const peer = new window.Peer(`djzload${Math.random().toString(36).slice(2, 12)}`, { host: '0.peerjs.com', port: 443, secure: true, path: '/', debug: 0 });
-    await new Promise((res, rej) => { peer.on('open', res); peer.on('error', rej); setTimeout(() => rej(new Error('peer timeout')), 20000); });
-    const conns = [];
-    const st = { opened: 0, maxBytes: 0, statesDuringBurst: 0, res: 0, resOk: 0 };
-    let burst = false;
-    await Promise.all(Array.from({ length: n }, (_, i) => new Promise((resolve) => {
-      const c = peer.connect(hostId, { reliable: true });
-      const info = { c, last: null };
-      conns.push(info);
-      c.on('open', () => { st.opened++; c.send({ t: 'hello', role: 'guest', gid: `loadtest-gost-${i}-${Date.now()}`, table: (i % 20) + 1 }); resolve(); });
-      c.on('data', (d) => {
-        if (d && d.t === 'state') {
-          info.last = d;
-          st.maxBytes = Math.max(st.maxBytes, new TextEncoder().encode(JSON.stringify(d)).length);
-          if (burst) st.statesDuringBurst++;
-        }
-        if (d && d.t === 'res') { st.res++; if (d.ok) st.resOk++; }
+    const mem = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) }; };
+    const st = { joined: 0, answers: 0, answersOk: 0, withState: 0, maxBytes: 0 };
+    const guests = await Promise.all(Array.from({ length: n }, async (_, i) => {
+      const sb = window.supabase.createClient(url, key, { auth: { storage: mem(), persistSession: false, autoRefreshToken: false } });
+      const { data, error } = await sb.auth.signInAnonymously();
+      if (error) throw new Error(error.message);
+      await sb.realtime.setAuth(data.session.access_token);
+      const g = { sb, i, uid: data.user.id, pub: null };
+      const ch = sb.channel(`djz:${hostId}`, { config: { private: true } });
+      ch.on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'requests', filter: `guest=eq.${g.uid}` }, (x) => {
+        st.answers++;
+        if (x.new.res && x.new.res.ok) st.answersOk++;
       });
-      setTimeout(resolve, 40000);
-    })));
+      ch.on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'sessions', filter: `id=eq.${hostId}` }, (x) => {
+        g.pub = x.new.pub;
+        st.maxBytes = Math.max(st.maxBytes, new TextEncoder().encode(JSON.stringify(x.new.pub)).length);
+      });
+      await new Promise((res) => ch.subscribe((s) => { if (s === 'SUBSCRIBED') { st.joined++; res(); } }));
+      g.ch = ch;
+      return g;
+    }));
+    const send = (g, body) => g.sb.from('requests').insert({ session_id: hostId, tbl: (g.i % 20) + 1, body });
+    await Promise.all(guests.map((g) => send(g, { t: 'hello', role: 'guest' })));
     await sleep(1500);
-    // Svaki predloži po pesmu.
-    conns.forEach((x, i) => x.c.open && x.c.send({ t: 'propose', rid: `p${i}`, song: { artist: `Load Izvođač ${i}`, title: `Load pesma ${i}` } }));
-    await sleep(2500);
-    // Nalet glasova: svako glasa za prve 3 pesme.
-    burst = true;
+    await Promise.all(guests.map((g) => send(g, { t: 'propose', song: { artist: `Load Izvođač ${g.i}`, title: `Load pesma ${g.i}` } })));
+    await sleep(4000);
+    // Nalet: svako glasa za prve 3 pesme sa liste.
     const t0 = Date.now();
-    for (const x of conns) {
-      const q = x.last && x.last.s && x.last.s.q ? x.last.s.q.slice(0, 3) : [];
-      q.forEach((it, j) => x.c.open && x.c.send({ t: 'vote', rid: `v${j}`, id: it.i, on: true }));
-    }
-    await sleep(3000);
-    burst = false;
+    await Promise.all(guests.map((g) => Promise.all(((g.pub && g.pub.q) || []).slice(0, 3).map((it) => send(g, { t: 'vote', id: it.i, on: true })))));
+    await sleep(6000);
     st.burstMs = Date.now() - t0;
-    st.queueLen = conns[0].last ? conns[0].last.s.q.length : -1;
-    st.withState = conns.filter((x) => x.last).length;
-    conns.forEach((x) => x.c.close());
-    peer.destroy();
+    st.withState = guests.filter((g) => g.pub).length;
+    st.queueLen = guests[0].pub ? guests[0].pub.q.length : -1;
+    for (const g of guests) g.sb.removeChannel(g.ch);
     return st;
-  }, { hostId, n: 30 });
+  }, { hostId, n: 30, url: cfg.url, key: cfg.key });
   console.log('   load stats:', JSON.stringify(stats));
-  assert(stats.opened === 30, `otvoreno ${stats.opened}/30`);
+  assert(stats.joined === 30, `povezano ${stats.joined}/30`);
   assert(stats.withState === 30, `stanje primilo ${stats.withState}/30`);
-  assert(stats.resOk >= 30 + 60, `uspešnih odgovora ${stats.resOk}`);
-  // 90 glasova; bez grupisanja bi svaka veza dobila ~90 poruka (2700). Sa grupisanjem po 300 ms mnogo manje.
-  assert(stats.statesDuringBurst < 30 * 25, `previše poruka stanja u naletu: ${stats.statesDuringBurst}`);
-  assert(stats.maxBytes < 16000, `najveća poruka ${stats.maxBytes} B`);
+  assert(stats.answers >= 30 + 30 + 80, `odgovora ${stats.answers}`);
+  assert(stats.answersOk >= 30 + 30 + 80, `uspešnih odgovora ${stats.answersOk}`);
+  assert(stats.maxBytes < 16000, `najveće stanje ${stats.maxBytes} B`);
+  await djGuestsAtLeast(33, 15000);
   await ctx.close();
 });
 
 await step('DJ osveži stranicu → stanje se vraća, isti ID, gosti se ponovo povezuju', async () => {
   const before = await dj.locator('#queue li[data-id]').count();
   await dj.reload();
-  await dj.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 75000 });
+  await dj.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 30000 });
   const link = await dj.locator('#guest-link').innerText();
   assert(new URL(link).searchParams.get('id') === hostId, 'ID se promenio posle osvežavanja');
   const after = await dj.locator('#queue li[data-id]').count();
   assert(after === before, `lista pre ${before}, posle ${after}`);
   await dj.locator('#now-playing', { hasText: 'Lutka sa naslovne strane' }).waitFor();
-  for (const g of guests) await waitGuestConnected(g.page, 90000);
-  await tv.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 90000 });
+  for (const g of guests) await waitGuestConnected(g.page, 30000);
+  await tv.locator('#status-text', { hasText: 'Uživo' }).waitFor({ timeout: 30000 });
+  // Posle osvežavanja DJ broji goste koji su se ponovo javili.
   await dj.locator('#status-text', { hasText: '3 gosta' }).waitFor({ timeout: 30000 });
   // Gost i dalje može da glasa.
   const p = guests[1].page;

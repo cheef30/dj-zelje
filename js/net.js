@@ -1,18 +1,13 @@
-// js/net.js — PeerJS omotač: povezivanje, ponovno povezivanje, poruke.
-// Host (DJ) je jedini izvor istine. Klijenti (gosti, TV) samo šalju zahteve i primaju stanje.
-import { LIBS, PEER_OPTIONS, NET } from './config.js';
+// js/net.js — veza preko Supabase-a (baza + Realtime).
+//
+// DJ panel (host) je jedini izvor istine:
+//  * javno stanje upisuje u sessions.pub, a gosti i TV ga primaju preko Realtime-a;
+//  * zahteve gostiju čita iz tabele requests i odgovara upisom u requests.res;
+//  * na kanalu „djz:<id>” objavljuje prisustvo, da gosti znaju da je panel otvoren.
+// Identitet svakog uređaja je anonimni Supabase korisnik (auth.uid()), pa gost ne može
+// da se predstavi kao neko drugi. Pravila pristupa su u supabase/migrations.
+import { LIBS, SUPABASE, NET } from './config.js';
 import { loadLib } from './loader.js';
-
-export function loadPeer() {
-  return loadLib(LIBS.peerjs);
-}
-
-// PeerJS menja objekat sa opcijama, zato svaki put pravimo svežu kopiju.
-function peerOptions() {
-  return JSON.parse(JSON.stringify(PEER_OPTIONS));
-}
-
-const SIGNAL_ERRORS = ['network', 'server-error', 'socket-error', 'socket-closed', 'ssl-unavailable'];
 
 class Emitter {
   constructor() {
@@ -36,75 +31,157 @@ class Emitter {
   }
 }
 
-function randomPeerSuffix() {
-  const a = 'abcdefghijkmnpqrstuvwxyz23456789';
-  const buf = new Uint8Array(16);
-  if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(buf);
-  else for (let i = 0; i < buf.length; i++) buf[i] = Math.floor(Math.random() * 256);
-  let s = '';
-  for (const b of buf) s += a[b % a.length];
-  return s;
+// ---------------------------------------------------------------------------
+// Klijent i anonimna prijava
+// ---------------------------------------------------------------------------
+
+/** Čuvanje prijave: localStorage, a ako je blokiran, memorija (radi do zatvaranja taba). */
+function authStorage() {
+  const mem = new Map();
+  let ls = null;
+  try {
+    ls = window.localStorage;
+    ls.setItem('__djz_sb_probe__', '1');
+    ls.removeItem('__djz_sb_probe__');
+  } catch (e) {
+    ls = null;
+  }
+  return {
+    getItem(k) {
+      if (mem.has(k)) return mem.get(k);
+      try {
+        return ls ? ls.getItem(k) : null;
+      } catch (e) {
+        return null;
+      }
+    },
+    setItem(k, v) {
+      mem.set(k, v);
+      try {
+        if (ls) ls.setItem(k, v);
+      } catch (e) {
+        /* memorija je dovoljna */
+      }
+    },
+    removeItem(k) {
+      mem.delete(k);
+      try {
+        if (ls) ls.removeItem(k);
+      } catch (e) {
+        /* ignoriši */
+      }
+    },
+  };
 }
 
-function safeClose(conn) {
-  try {
-    if (conn) conn.close();
-  } catch (e) {
-    /* veza je već zatvorena */
-  }
+function cloudError(kind, message) {
+  const e = new Error(message);
+  e.kind = kind;
+  return e;
+}
+
+let cloud = null;
+
+/** Učitava biblioteku, pravi klijenta i prijavljuje uređaj (anonimno). Vraća { sb, uid }. */
+export function connectCloud() {
+  if (cloud) return cloud;
+  cloud = (async () => {
+    let lib;
+    try {
+      lib = await loadLib(LIBS.supabase);
+    } catch (e) {
+      throw cloudError('lib', e.message);
+    }
+    const sb = lib.createClient(SUPABASE.url, SUPABASE.key, {
+      auth: { storage: authStorage(), storageKey: 'djz-auth', persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+      realtime: { params: { eventsPerSecond: 20 } },
+    });
+    let session = null;
+    try {
+      const r = await sb.auth.getSession();
+      session = r.data && r.data.session;
+    } catch (e) {
+      session = null;
+    }
+    if (!session) {
+      const r = await sb.auth.signInAnonymously().catch((e) => ({ error: e }));
+      if (r.error || !r.data || !r.data.session) throw cloudError('server', (r.error && r.error.message) || 'Prijava nije uspela.');
+      session = r.data.session;
+    }
+    await sb.realtime.setAuth(session.access_token);
+    return { sb, uid: session.user.id };
+  })();
+  cloud.catch(() => {
+    cloud = null;
+  });
+  return cloud;
+}
+
+/** Samo biblioteka (za ranu proveru i jasnu grešku). */
+export function loadCloudLib() {
+  return loadLib(LIBS.supabase);
+}
+
+function backoff(list, attempt) {
+  return list[Math.min(attempt, list.length - 1)];
+}
+
+/** Rastući broj za redosled stanja; ne vraća se unazad ni posle osvežavanja stranice. */
+function nextSeq(prev) {
+  return Math.max(Date.now(), (prev || 0) + 1);
 }
 
 // ---------------------------------------------------------------------------
 // HOST (DJ panel)
-// Statusi: idle | connecting | live | reconnecting | id-busy | id-taken | server-down | unsupported | error
+// Statusi: idle | connecting | live | reconnecting | id-taken | server-down | lib-error
+// Događaji: status(s), request(row)
 // ---------------------------------------------------------------------------
 
 export class HostNet extends Emitter {
-  constructor(peerId) {
+  constructor(sessionId) {
     super();
-    this.peerId = peerId;
-    this.peer = null;
-    this.conns = new Set();
+    this.sessionId = sessionId;
+    this.sb = null;
+    this.uid = null;
+    this.ch = null;
     this.stopped = true;
     this.status = 'idle';
+    this._latest = {};
+    this._seq = 0;
+    this._seen = new Set();
+    this._attempt = 0;
     this._retryTimer = null;
-    this._idTakenSince = 0;
-    this._serverAttempt = 0;
-    this._hbTimer = null;
+    this._publishing = false;
+    this._dirty = false;
+    this._pubFails = 0;
   }
 
-  start() {
+  /** `fields` = { name, pub } za prvi upis. */
+  start(fields) {
     if (!this.stopped) return;
     this.stopped = false;
-    this._idTakenSince = 0;
-    this._serverAttempt = 0;
-    this._create();
-    this._hbTimer = setInterval(() => this._heartbeat(), 1000);
+    this._attempt = 0;
+    Object.assign(this._latest, fields);
+    this._boot();
   }
 
-  /** Ručni ponovni pokušaj (npr. posle „ID je zauzet” duže od 60 s). */
   retryNow() {
     if (this.stopped) return;
-    this._idTakenSince = 0;
-    this._serverAttempt = 0;
-    this._create();
+    this._attempt = 0;
+    this._boot();
   }
 
-  /** Poziva se kad se tab vrati u fokus ili se vrati internet. */
+  /** Povratak taba u fokus ili povratak interneta. */
   revive() {
-    if (this.stopped) return;
-    const p = this.peer;
-    if (!p || p.destroyed) {
-      this._create();
-    } else if (p.disconnected) {
-      clearTimeout(this._retryTimer);
-      this._retryTimer = null;
-      try {
-        p.reconnect();
-      } catch (e) {
-        this._create();
-      }
+    if (this.stopped || this.status === 'id-taken') return;
+    if (!this.sb || this.status === 'server-down' || this.status === 'connecting') {
+      this._boot();
+      return;
     }
+    if (!this.ch || this.ch.state !== 'joined') this._subscribe();
+    else this._backlog();
+    this._dirty = true;
+    this._publish();
   }
 
   _setStatus(s) {
@@ -113,284 +190,247 @@ export class HostNet extends Emitter {
     this.emit('status', s);
   }
 
-  _create() {
+  _retry(fn) {
     clearTimeout(this._retryTimer);
-    this._retryTimer = null;
-    const old = this.peer;
-    this.peer = null;
-    if (old && !old.destroyed) {
-      try {
-        old.destroy();
-      } catch (e) {
-        /* ignoriši */
-      }
-    }
-    if (this._idTakenSince) this._setStatus('id-busy');
-    else if (this._serverAttempt) this._setStatus('server-down');
-    else this._setStatus('connecting');
-
-    let peer;
-    try {
-      peer = new window.Peer(this.peerId, peerOptions());
-    } catch (e) {
-      this._setStatus('unsupported');
-      return;
-    }
-    this.peer = peer;
-    // Čuvar: ako se server ne javi ni greškom ni uspehom, pokušaj ponovo.
-    setTimeout(() => {
-      if (peer === this.peer && !this.stopped && !peer.open && !peer.destroyed && !peer.disconnected) {
-        this._setStatus('server-down');
-        this._scheduleRetry();
-        try {
-          peer.destroy();
-        } catch (e) {
-          /* ignoriši */
-        }
-      }
-    }, 20000);
-    peer.on('open', () => {
-      if (peer !== this.peer) return;
-      this._idTakenSince = 0;
-      this._serverAttempt = 0;
-      this._setStatus('live');
-    });
-    peer.on('connection', (conn) => {
-      if (peer !== this.peer || this.stopped) {
-        safeClose(conn);
-        return;
-      }
-      this._setupConn(conn);
-    });
-    peer.on('disconnected', () => {
-      if (peer !== this.peer || this.stopped || peer.destroyed) return;
-      // Signalni server je pukao; postojeće veze sa gostima i dalje rade.
-      if (this.status === 'live') this._setStatus('reconnecting');
-      this._scheduleRetry();
-    });
-    peer.on('error', (err) => this._onError(peer, err));
-  }
-
-  _onError(peer, err) {
-    if (peer !== this.peer || this.stopped) return;
-    const type = err && err.type;
-    if (type === 'unavailable-id') {
-      // Posle osvežavanja stari peer još nije oslobođen. ID se NE menja (odštampani QR kodovi).
-      if (!this._idTakenSince) this._idTakenSince = Date.now();
-      if (Date.now() - this._idTakenSince >= NET.idTakenMax) {
-        this._setStatus('id-taken');
-        clearTimeout(this._retryTimer);
-        this._retryTimer = null;
-        return;
-      }
-      this._setStatus('id-busy');
-      this._retry(NET.idTakenRetry);
-      return;
-    }
-    if (type === 'browser-incompatible') {
-      this._setStatus('unsupported');
-      return;
-    }
-    if (type === 'invalid-id' || type === 'invalid-key') {
-      this._setStatus('error');
-      return;
-    }
-    if (SIGNAL_ERRORS.indexOf(type) !== -1) {
-      if (this.status !== 'reconnecting') this._setStatus('server-down');
-      this._scheduleRetry();
-    }
-    // Ostale greške (peer-unavailable, webrtc…) odnose se na pojedinačne veze.
-  }
-
-  _scheduleRetry() {
-    if (this._retryTimer) return;
-    const list = NET.serverBackoff;
-    const delay = list[Math.min(this._serverAttempt, list.length - 1)];
-    this._serverAttempt += 1;
-    this._retry(delay);
-  }
-
-  _retry(delay) {
-    clearTimeout(this._retryTimer);
+    const delay = backoff(NET.serverBackoff, this._attempt);
+    this._attempt += 1;
     this._retryTimer = setTimeout(() => {
       this._retryTimer = null;
-      if (this.stopped) return;
-      const p = this.peer;
-      if (p && !p.destroyed && p.disconnected) {
-        try {
-          p.reconnect();
-          return;
-        } catch (e) {
-          /* napravi novi ispod */
-        }
-      }
-      if (p && !p.destroyed && p.open) return;
-      this._create();
+      if (!this.stopped) fn();
     }, delay);
   }
 
-  _setupConn(conn) {
-    const now = Date.now();
-    const meta = { conn, role: null, gid: null, table: null, hello: false, lastSeen: now, lastSent: now, openedAt: now, rate: [] };
-    const drop = () => {
-      if (this.conns.delete(meta)) this.emit('connclose', meta);
-    };
-    conn.on('open', () => {
-      if (this.stopped) {
-        safeClose(conn);
-        return;
-      }
-      meta.openedAt = Date.now();
-      meta.lastSeen = meta.openedAt;
-      this.conns.add(meta);
-      this.emit('conn', meta);
-    });
-    conn.on('data', (data) => {
-      if (!this.conns.has(meta)) return;
-      meta.lastSeen = Date.now();
-      this.emit('message', meta, data);
-    });
-    conn.on('close', drop);
-    conn.on('error', () => {
-      safeClose(conn);
-      drop();
-    });
-  }
-
-  send(meta, obj) {
-    const c = meta.conn;
-    if (!c || !c.open) return false;
+  async _boot() {
+    clearTimeout(this._retryTimer);
+    this._retryTimer = null;
+    if (this.status !== 'reconnecting' && this.status !== 'server-down') this._setStatus('connecting');
+    let c;
     try {
-      c.send(obj);
-      meta.lastSent = Date.now();
-      return true;
+      c = await connectCloud();
     } catch (e) {
-      return false;
-    }
-  }
-
-  close(meta) {
-    safeClose(meta.conn);
-    if (this.conns.delete(meta)) this.emit('connclose', meta);
-  }
-
-  _heartbeat() {
-    const now = Date.now();
-    for (const meta of Array.from(this.conns)) {
-      if (!meta.hello && now - meta.openedAt > NET.helloTimeout) {
-        this.close(meta);
-      } else if (now - meta.lastSeen > NET.hostSilenceLimit) {
-        this.close(meta);
-      } else if (now - meta.lastSent >= NET.hostHeartbeat) {
-        this.send(meta, { t: 'hb' });
-      }
-    }
-  }
-
-  /** Kraj nastupa: javi svima, pa uništi peer. */
-  stop() {
-    return new Promise((resolve) => {
-      if (this.stopped) {
-        resolve();
+      if (this.stopped) return;
+      if (e.kind === 'lib') {
+        this._setStatus('lib-error');
         return;
       }
-      for (const meta of this.conns) this.send(meta, { t: 'session_ended' });
-      this.stopped = true;
-      clearTimeout(this._retryTimer);
-      this._retryTimer = null;
-      clearInterval(this._hbTimer);
-      setTimeout(() => {
-        for (const meta of Array.from(this.conns)) safeClose(meta.conn);
-        this.conns.clear();
-        if (this.peer && !this.peer.destroyed) {
-          try {
-            this.peer.destroy();
-          } catch (e) {
-            /* ignoriši */
-          }
-        }
-        this.peer = null;
-        this._setStatus('idle');
-        resolve();
-      }, 400);
+      this._setStatus('server-down');
+      this._retry(() => this._boot());
+      return;
+    }
+    if (this.stopped) return;
+    this.sb = c.sb;
+    this.uid = c.uid;
+    this._seq = nextSeq(this._seq);
+    const row = Object.assign({}, this._latest, { id: this.sessionId, active: true, seq: this._seq });
+    const { error } = await this.sb.from('sessions').upsert(row, { onConflict: 'id' });
+    if (this.stopped) return;
+    if (error) {
+      if (error.code === '42501') {
+        // Nastup sa ovim imenom pripada drugom uređaju/pregledaču.
+        this._setStatus('id-taken');
+        return;
+      }
+      this._setStatus('server-down');
+      this._retry(() => this._boot());
+      return;
+    }
+    this._attempt = 0;
+    this._subscribe();
+  }
+
+  _subscribe() {
+    if (this.ch) {
+      this.sb.removeChannel(this.ch);
+      this.ch = null;
+    }
+    const ch = this.sb.channel(`djz:${this.sessionId}`, { config: { private: true, presence: { key: 'dj' } } });
+    this.ch = ch;
+    ch.on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'requests', filter: `session_id=eq.${this.sessionId}` },
+      (p) => this._onRow(p.new));
+    ch.subscribe((s) => {
+      if (ch !== this.ch || this.stopped) return;
+      if (s === 'SUBSCRIBED') {
+        this._attempt = 0;
+        ch.track({ r: 'h' }).catch(() => {});
+        this._setStatus('live');
+        this._backlog();
+        if (this._dirty) this._publish();
+      } else if (s === 'CHANNEL_ERROR' || s === 'TIMED_OUT') {
+        // Biblioteka sama ponovo ulazi u kanal.
+        if (this.status === 'live') this._setStatus('reconnecting');
+      } else if (s === 'CLOSED') {
+        if (this.status === 'live') this._setStatus('reconnecting');
+        this._retry(() => this._subscribe());
+      }
     });
+  }
+
+  /** Zahtevi stigli dok veza nije radila (npr. dok se stranica osvežavala). */
+  async _backlog() {
+    if (!this.sb) return;
+    const since = new Date(Date.now() - NET.backlogWindow).toISOString();
+    const { data, error } = await this.sb.from('requests')
+      .select('id, guest, tbl, body, res, created_at')
+      .eq('session_id', this.sessionId)
+      .is('res', null)
+      .gt('created_at', since)
+      .order('id')
+      .limit(200);
+    if (error || !Array.isArray(data)) return;
+    for (const row of data) this._onRow(row);
+  }
+
+  _onRow(row) {
+    if (!row || this.stopped || row.res || this._seen.has(row.id)) return;
+    this._seen.add(row.id);
+    if (this._seen.size > 4000) this._seen = new Set(Array.from(this._seen).slice(-1000));
+    this.emit('request', row);
+  }
+
+  /** Odgovor gostu (upisuje se u njegov red; gost ga prima preko Realtime-a). */
+  answer(id, res) {
+    if (!this.sb) return;
+    const go = (left) => {
+      this.sb.from('requests').update({ res }).eq('id', id).then(({ error }) => {
+        if (error && left > 0) setTimeout(() => go(left - 1), 1500);
+      }, () => {
+        if (left > 0) setTimeout(() => go(left - 1), 1500);
+      });
+    };
+    go(2);
+  }
+
+  /** Objavi javno stanje (spaja se sa prethodnim; šalje se samo najnovije). */
+  publish(fields) {
+    Object.assign(this._latest, fields);
+    this._dirty = true;
+    this._publish();
+  }
+
+  _publish() {
+    if (this.stopped || !this.sb || this.status === 'id-taken' || this._publishing || !this._dirty) return;
+    this._publishing = true;
+    this._dirty = false;
+    this._seq = nextSeq(this._seq);
+    const row = Object.assign({}, this._latest, { active: true, seq: this._seq });
+    this.sb.from('sessions').update(row).eq('id', this.sessionId).then(({ error }) => {
+      this._publishing = false;
+      if (this.stopped) return;
+      if (error) {
+        this._dirty = true;
+        this._pubFails += 1;
+        if (this._pubFails >= 2 && this.status === 'live') this._setStatus('reconnecting');
+        setTimeout(() => this._publish(), 2000);
+        return;
+      }
+      this._pubFails = 0;
+      if (this.status === 'reconnecting' && this.ch && this.ch.state === 'joined') this._setStatus('live');
+      this._publish();
+    }, () => {
+      this._publishing = false;
+      this._dirty = true;
+      setTimeout(() => this._publish(), 2000);
+    });
+  }
+
+  /** Kraj nastupa: gosti i TV vide da DJ ne nastupa. */
+  async stop() {
+    if (this.stopped) return;
+    this.stopped = true;
+    clearTimeout(this._retryTimer);
+    this._retryTimer = null;
+    if (this.sb) {
+      this._seq = nextSeq(this._seq);
+      try {
+        await this.sb.from('sessions').update({ active: false, pub: null, seq: this._seq }).eq('id', this.sessionId);
+      } catch (e) {
+        /* gosti će videti da DJ nije na vezi */
+      }
+      if (this.ch) {
+        try {
+          await this.ch.untrack();
+        } catch (e) {
+          /* ignoriši */
+        }
+        this.sb.removeChannel(this.ch);
+        this.ch = null;
+      }
+    }
+    this._setStatus('idle');
   }
 }
 
 // ---------------------------------------------------------------------------
 // KLIJENT (gost ili TV)
-// Statusi: connecting | connected | reconnecting | not-live | unreachable | server-down | unsupported
+// Statusi: connecting | connected | reconnecting | dj-away | not-live | server-down
+// Događaji: status(s), open, ended, message({t:'state'|'res'|'me', …}), libError(err)
 // ---------------------------------------------------------------------------
 
 export class ClientNet extends Emitter {
   /**
    * @param {object} o
-   * @param {string} o.hostId   peer ID DJ-a
-   * @param {() => object} o.hello  poruka pozdrava (šalje se posle svakog povezivanja)
-   * @param {number[]} o.backoff  pauze između pokušaja
+   * @param {string} o.hostId   ID nastupa
+   * @param {'guest'|'tv'} o.role
+   * @param {() => (number|null)} [o.table]  sto gosta (šalje se uz svaki zahtev)
    */
-  constructor({ hostId, hello, backoff }) {
+  constructor({ hostId, role, table }) {
     super();
-    this.hostId = hostId;
-    this.hello = hello;
-    this.backoff = backoff || NET.guestBackoff;
-    this.peer = null;
-    this.conn = null;
-    this.connected = false;
+    this.sessionId = hostId;
+    this.role = role;
+    this.table = table || (() => null);
+    this.sb = null;
+    this.uid = null;
+    this.ch = null;
     this.stopped = true;
     this.status = 'connecting';
+    this.connected = false;
+    this.session = undefined; // undefined = još nije pročitano, null = ne postoji
+    this.hostHere = false;
+    this._joined = false;
+    this._grace = false;
+    this._lastSeq = 0;
     this._attempt = 0;
-    this._serverAttempt = 0;
-    this._timer = null;
-    this._connTimer = null;
-    this._tickTimer = null;
-    this.lastRx = 0;
-    this.lastTx = 0;
+    this._row2rid = new Map();
+    this._early = new Map();
   }
 
   start() {
     if (!this.stopped) return;
     this.stopped = false;
-    this._setStatus('connecting');
-    this._ensurePeer();
-    this._tickTimer = setInterval(() => this._tick(), 1000);
+    this._offline = navigator.onLine === false;
+    window.addEventListener('offline', () => {
+      this._offline = true;
+      this._evaluate();
+    });
+    window.addEventListener('online', () => {
+      this._offline = false;
+      this.wake(true);
+    });
+    this._boot();
+    this._helloTimer = setInterval(() => {
+      if (this.connected && document.visibilityState !== 'hidden') this.sendHello();
+    }, NET.helloEvery);
   }
 
   stop() {
     this.stopped = true;
-    clearTimeout(this._timer);
-    clearTimeout(this._peerTimer);
-    clearTimeout(this._connTimer);
-    clearInterval(this._tickTimer);
-    this._closeConn();
-    if (this.peer && !this.peer.destroyed) {
-      try {
-        this.peer.destroy();
-      } catch (e) {
-        /* ignoriši */
-      }
-    }
+    clearTimeout(this._retryTimer);
+    clearTimeout(this._graceTimer);
+    clearInterval(this._helloTimer);
+    if (this.ch && this.sb) this.sb.removeChannel(this.ch);
+    this.ch = null;
   }
 
-  /** Odmah pokušaj ponovo (povratak taba u fokus, povratak interneta). */
-  wake() {
-    if (this.stopped || this.connected) return;
-    this._attempt = 0;
-    this._serverAttempt = 0;
-    clearTimeout(this._timer);
-    this._timer = null;
-    this._reconnect();
-  }
-
-  send(obj) {
-    if (!this.connected || !this.conn || !this.conn.open) return false;
-    try {
-      this.conn.send(obj);
-      this.lastTx = Date.now();
-      return true;
-    } catch (e) {
-      return false;
+  /** Povratak taba u fokus ili povratak interneta: proveri vezu i osveži stanje. */
+  wake(force = false) {
+    if (this.stopped) return;
+    if (!this.sb) {
+      this._attempt = 0;
+      this._boot();
+      return;
     }
+    if (force || !this.ch || this.ch.state !== 'joined') this._subscribe();
+    this._fetch();
   }
 
   _setStatus(s) {
@@ -399,221 +439,187 @@ export class ClientNet extends Emitter {
     this.emit('status', s);
   }
 
-  _later(delay, fn) {
-    clearTimeout(this._timer);
-    this._timer = setTimeout(() => {
-      this._timer = null;
+  _retry(fn) {
+    clearTimeout(this._retryTimer);
+    const delay = backoff(NET.serverBackoff, this._attempt);
+    this._attempt += 1;
+    this._retryTimer = setTimeout(() => {
+      this._retryTimer = null;
       if (!this.stopped) fn();
     }, delay);
   }
 
-  /** Čuvar: ako signalni server za 15 s ne odgovori ni uspehom ni greškom, kreni ispočetka. */
-  _watchPeer(peer) {
-    clearTimeout(this._peerTimer);
-    this._peerTimer = setTimeout(() => {
-      if (peer !== this.peer || this.stopped || this.connected || peer.open) return;
-      this._setStatus('server-down');
-      this._newPeer();
-    }, NET.connectTimeout);
-  }
-
-  _ensurePeer() {
-    const p = this.peer;
-    if (p && !p.destroyed) {
-      if (p.disconnected) {
-        try {
-          p.reconnect();
-          this._watchPeer(p);
-        } catch (e) {
-          this._newPeer();
-        }
-      } else if (p.open) {
-        this._connect();
-      }
-      // inače: peer se još povezuje, `open` će pozvati _connect
-      return;
-    }
-    this._newPeer();
-  }
-
-  _newPeer() {
-    const old = this.peer;
-    if (old && !old.destroyed) {
-      try {
-        old.destroy();
-      } catch (e) {
-        /* ignoriši */
-      }
-    }
-    let peer;
+  async _boot() {
+    let c;
     try {
-      peer = new window.Peer(`djzc-${randomPeerSuffix()}`, peerOptions());
+      c = await connectCloud();
     } catch (e) {
-      this._setStatus('unsupported');
-      return;
-    }
-    this.peer = peer;
-    this._watchPeer(peer);
-    peer.on('open', () => {
-      if (peer !== this.peer || this.stopped) return;
-      this._serverAttempt = 0;
-      if (!this.connected) this._connect();
-    });
-    peer.on('disconnected', () => {
-      if (peer !== this.peer || this.stopped || peer.destroyed) return;
-      // Veza sa signalnim serverom je pukla. Ako je data veza sa DJ-em živa, radimo dalje
-      // i tiho obnavljamo signalizaciju u pozadini.
-      setTimeout(() => {
-        if (peer === this.peer && !peer.destroyed && peer.disconnected && !this.stopped) {
-          try {
-            peer.reconnect();
-          } catch (e) {
-            /* sledeći pokušaj kroz _reconnect */
-          }
-        }
-      }, 3000);
-    });
-    peer.on('error', (err) => this._onPeerError(peer, err));
-  }
-
-  _onPeerError(peer, err) {
-    if (peer !== this.peer || this.stopped) return;
-    const type = err && err.type;
-    if (type === 'peer-unavailable') {
-      if (this.connected) return;
-      this._closeConn();
-      // Upravo smo izgubili vezu (npr. DJ je osvežio stranicu): nastavi brze pokušaje do 60 s.
-      if (this._lostAt && Date.now() - this._lostAt < NET.idTakenMax) {
-        this._setStatus('reconnecting');
-        this._scheduleReconnect();
+      if (this.stopped) return;
+      if (e.kind === 'lib') {
+        this.emit('libError', e);
         return;
       }
-      // DJ nije na mreži (ne nastupa, ili je obrisao podatke pa je stari QR nevažeći).
-      this._lostAt = 0;
-      this._attempt = 0;
-      this._setStatus('not-live');
-      this._later(NET.notLiveRetry, () => this._reconnect());
-      return;
-    }
-    if (type === 'browser-incompatible') {
-      this._setStatus('unsupported');
-      return;
-    }
-    if (type === 'unavailable-id') {
-      // Naš nasumični ID je zauzet (praktično nemoguće) — napravi novi.
-      this._later(500, () => this._newPeer());
-      return;
-    }
-    if (SIGNAL_ERRORS.indexOf(type) !== -1) {
-      if (this.connected) return; // data veza i dalje radi
-      this._closeConn();
       this._setStatus('server-down');
-      const list = NET.serverBackoff;
-      const delay = list[Math.min(this._serverAttempt, list.length - 1)];
-      this._serverAttempt += 1;
-      this._later(delay, () => this._reconnect());
-    }
-  }
-
-  _connect() {
-    if (this.stopped || !this.peer || !this.peer.open) return;
-    this._closeConn();
-    let conn;
-    try {
-      conn = this.peer.connect(this.hostId, { reliable: true });
-    } catch (e) {
-      this._scheduleReconnect();
+      this._retry(() => this._boot());
       return;
     }
-    if (!conn) {
-      this._scheduleReconnect();
-      return;
-    }
-    this.conn = conn;
-    clearTimeout(this._connTimer);
-    this._connTimer = setTimeout(() => {
-      if (conn !== this.conn || this.connected) return;
-      // 15 s bez uspeha: verovatno mreža blokira WebRTC.
-      this._closeConn();
-      this._setStatus('unreachable');
-      this._scheduleReconnect();
-    }, NET.connectTimeout);
-
-    conn.on('open', () => {
-      if (conn !== this.conn) return;
-      clearTimeout(this._connTimer);
-      this.connected = true;
-      this._attempt = 0;
-      this._lostAt = 0;
-      this.lastRx = Date.now();
-      this._setStatus('connected');
-      this.send(this.hello());
-      this.emit('open');
-    });
-    conn.on('data', (data) => {
-      if (conn !== this.conn) return;
-      this.lastRx = Date.now();
-      if (data && data.t === 'session_ended') {
-        this._lostAt = 0;
-        this._closeConn();
-        this._setStatus('not-live');
-        this.emit('ended');
-        this._later(NET.notLiveRetry, () => this._reconnect());
-        return;
-      }
-      this.emit('message', data);
-    });
-    const lost = () => {
-      if (conn !== this.conn) return;
-      this._lost();
-    };
-    conn.on('close', lost);
-    conn.on('error', lost);
-  }
-
-  _lost() {
     if (this.stopped) return;
+    this.sb = c.sb;
+    this.uid = c.uid;
+    this._subscribe();
+    this._fetch();
+  }
+
+  async _fetch() {
+    if (!this.sb) return;
+    const { data, error } = await this.sb.from('sessions')
+      .select('id, name, active, pub, seq')
+      .eq('id', this.sessionId)
+      .maybeSingle();
+    if (this.stopped) return;
+    if (error) {
+      if (this.session === undefined) {
+        this._setStatus('server-down');
+        this._retry(() => this._fetch());
+      }
+      return;
+    }
+    this._attempt = 0;
+    this._applySession(data || null, true);
+  }
+
+  _applySession(row, fromFetch) {
+    if (row && typeof row.seq === 'number' && row.seq < this._lastSeq) return; // stariji podatak
+    const wasActive = !!(this.session && this.session.active);
+    this.session = row;
+    if (row && typeof row.seq === 'number') this._lastSeq = row.seq;
+    if (row && row.active && row.pub && typeof row.pub === 'object') {
+      this.emit('message', { t: 'state', seq: row.seq, s: row.pub });
+    }
+    if (wasActive && !(row && row.active) && !fromFetch) this.emit('ended');
+    this._evaluate();
+  }
+
+  _subscribe() {
+    if (this.ch) this.sb.removeChannel(this.ch);
+    this._joined = false;
+    this.hostHere = false;
+    const ch = this.sb.channel(`djz:${this.sessionId}`, { config: { private: true } });
+    this.ch = ch;
+    ch.on('postgres_changes', { event: '*', schema: 'public', table: 'sessions', filter: `id=eq.${this.sessionId}` }, (p) => {
+      if (ch !== this.ch) return;
+      const row = p.new && p.new.id ? p.new : null;
+      this._applySession(row, false);
+    });
+    if (this.role === 'guest') {
+      ch.on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'requests', filter: `guest=eq.${this.uid}` },
+        (p) => this._onAnswer(p.new));
+    }
+    ch.on('presence', { event: 'sync' }, () => {
+      if (ch !== this.ch) return;
+      const st = ch.presenceState();
+      const dj = st && st.dj && st.dj.length ? st.dj[st.dj.length - 1] : null;
+      this.hostHere = !!dj;
+      const ref = dj ? dj.presence_ref : null;
+      // DJ je osvežio stranicu (nova veza): javi se ponovo da te DJ broji i pošalje lično stanje.
+      const reopened = ref && this._hostRef && ref !== this._hostRef && this.connected;
+      if (ref) this._hostRef = ref;
+      this._evaluate();
+      if (reopened) this.sendHello();
+    });
+    ch.subscribe((s) => {
+      if (ch !== this.ch || this.stopped) return;
+      if (s === 'SUBSCRIBED') {
+        this._attempt = 0;
+        this._joined = true;
+        this._grace = true;
+        clearTimeout(this._graceTimer);
+        this._graceTimer = setTimeout(() => {
+          this._grace = false;
+          this._evaluate();
+        }, NET.hostGrace);
+        if (this.session !== undefined) this._fetch(); // propuštene promene dok kanal nije radio
+      } else if (s === 'CHANNEL_ERROR' || s === 'TIMED_OUT') {
+        this._joined = false;
+        this.hostHere = false;
+      } else if (s === 'CLOSED') {
+        this._joined = false;
+        this.hostHere = false;
+        this._retry(() => this._subscribe());
+      }
+      this._evaluate();
+    });
+  }
+
+  _evaluate() {
+    if (this.stopped) return;
+    let s;
+    if (this.session === undefined) s = this.status === 'server-down' ? 'server-down' : 'connecting';
+    else if (!this.session || !this.session.active) s = 'not-live';
+    else if (this._offline || !this._joined) s = this._everConnected || this._offline ? 'reconnecting' : 'connecting';
+    else if (!this.hostHere) s = this._grace ? 'connecting' : 'dj-away';
+    else s = 'connected';
     const was = this.connected;
-    this._closeConn();
-    if (was) {
-      this._lostAt = Date.now();
-      this._setStatus('reconnecting');
-      this.emit('lost');
+    this.connected = s === 'connected';
+    this._setStatus(s);
+    if (this.connected && !was) {
+      this._everConnected = true;
+      this.sendHello();
+      this.emit('open');
     }
-    this._scheduleReconnect();
   }
 
-  _scheduleReconnect() {
-    const list = this.backoff;
-    const delay = list[Math.min(this._attempt, list.length - 1)];
-    this._attempt += 1;
-    this._later(delay, () => this._reconnect());
+  sendHello() {
+    this.send({ t: 'hello', role: this.role });
   }
 
-  _reconnect() {
-    if (this.stopped) return;
-    const p = this.peer;
-    if (p && !p.destroyed && p.open) this._connect();
-    else this._ensurePeer();
+  /** Zahtev DJ-u. Ako ima `rid`, odgovor stiže kao message {t:'res', rid, ok, msg}. */
+  send(obj) {
+    if (!this.sb || !this.session || !this.session.active) return false;
+    const rid = obj.rid;
+    const body = Object.assign({}, obj);
+    delete body.rid;
+    delete body.gid;
+    delete body.table;
+    const tbl = this.role === 'guest' ? this.table() : null;
+    this.sb.from('requests')
+      .insert({ session_id: this.sessionId, tbl: tbl || null, body })
+      .select('id')
+      .single()
+      .then(({ data, error }) => {
+        if (!rid) return;
+        if (error || !data) {
+          const busy = /previse zahteva/i.test((error && error.message) || '');
+          this.emit('message', { t: 'res', rid, ok: false, msg: busy ? 'Previše zahteva. Sačekaj par sekundi.' : 'Slanje nije uspelo. Probaj ponovo.' });
+          return;
+        }
+        this._row2rid.set(data.id, rid);
+        const early = this._early.get(data.id);
+        if (early) {
+          this._early.delete(data.id);
+          this._onAnswer(early);
+        }
+      }, () => {
+        if (rid) this.emit('message', { t: 'res', rid, ok: false, msg: 'Slanje nije uspelo. Probaj ponovo.' });
+      });
+    this.lastTx = Date.now();
+    return true;
   }
 
-  _closeConn() {
-    clearTimeout(this._connTimer);
-    const c = this.conn;
-    this.conn = null;
-    this.connected = false;
-    safeClose(c);
-  }
-
-  _tick() {
-    if (!this.connected) return;
-    const now = Date.now();
-    if (now - this.lastRx > NET.clientSilenceLimit) {
-      // Ništa od DJ-a 15 s (npr. DJ-u se ugasio tab): smatraj vezu prekinutom.
-      this._lost();
+  _onAnswer(row) {
+    if (!row || !row.res || typeof row.res !== 'object') return;
+    const res = row.res;
+    if (res.me && typeof res.me === 'object') this.emit('message', { t: 'me', me: res.me });
+    if (row.body && row.body.t === 'hello') return;
+    const rid = this._row2rid.get(row.id);
+    if (rid === undefined) {
+      // Odgovor je stigao pre nego što je upis vratio ID reda.
+      this._early.set(row.id, row);
+      if (this._early.size > 50) this._early.delete(this._early.keys().next().value);
       return;
     }
-    if (now - this.lastTx >= NET.clientPing) this.send({ t: 'ping' });
+    this._row2rid.delete(row.id);
+    this.emit('message', { t: 'res', rid, ok: !!res.ok, msg: typeof res.msg === 'string' ? res.msg : '' });
   }
 }
 
@@ -634,7 +640,8 @@ export class DemoTvClient extends Emitter {
 
   start() {
     if (!('BroadcastChannel' in window)) {
-      this._setStatus('unsupported');
+      this.status = 'not-live';
+      this.emit('status', 'not-live');
       return;
     }
     this.bc = new BroadcastChannel(DEMO_CHANNEL);
@@ -652,7 +659,7 @@ export class DemoTvClient extends Emitter {
     };
     const poll = () => {
       if (Date.now() - this.lastRx > 6000) {
-        if (this.status === 'connected') this._setStatus('reconnecting');
+        if (this.status === 'connected') this._setStatus('dj-away');
         else if (this.lastRx === 0 && Date.now() - this._started > 4000) this._setStatus('not-live');
         this.bc.postMessage({ t: 'hello' });
       }

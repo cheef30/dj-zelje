@@ -1,12 +1,13 @@
 // js/ui-guest.js — ekran za gosta (g.html?id=<peerId>&sto=<broj>).
 // Gost samo šalje ZAHTEVE. Jedini izuzetak je glas: prikazuje se odmah, a vraća se ako DJ odbije.
 import { h, $, show, render, snackbar, icon } from './dom.js';
-import { createStore, randomId } from './storage.js';
-import { ClientNet, loadPeer } from './net.js';
+import { createStore } from './storage.js';
+import { ClientNet } from './net.js';
 import { NET } from './config.js';
 import { createLiveSearch } from './search.js';
 import { showFatal, libErrorText } from './loader.js';
 import * as L from './logic.js';
+import { fullscreenOnFirstTap } from './fullscreen.js';
 
 const params = new URLSearchParams(location.search);
 const hostId = params.get('id') || '';
@@ -23,11 +24,6 @@ function parseTable(v) {
 const tableFromUrl = parseTable(params.get('sto'));
 let table = tableFromUrl || parseTable(store.get('djz_table'));
 
-let gid = store.get('djz_gid');
-if (typeof gid !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(gid)) {
-  gid = randomId();
-  store.set('djz_gid', gid);
-}
 
 let net = null;
 let pub = null;
@@ -84,6 +80,8 @@ function voteView(it) {
   const server = votes.indexOf(it.i) !== -1;
   const o = optimistic.get(it.i);
   if (!o) return { on: server, count: it.v };
+  // Lista je već stigla sa novim brojem: ne dodaji glas dvaput.
+  if (o.base !== undefined && it.v !== o.base) return { on: o.on, count: it.v };
   let count = it.v;
   if (o.on && !server) count += 1;
   if (!o.on && server) count = Math.max(0, count - 1);
@@ -147,10 +145,9 @@ const PILL = {
   connecting: ['st-warn', 'Povezivanje…'],
   connected: ['st-ok', 'Povezan'],
   reconnecting: ['st-warn', 'Veza prekinuta, pokušavam ponovo…'],
+  'dj-away': ['st-warn', 'DJ panel nije na vezi'],
   'not-live': ['st-idle', 'DJ ne nastupa'],
-  unreachable: ['st-err', 'Nema veze'],
   'server-down': ['st-err', 'Server nedostupan'],
-  unsupported: ['st-err', 'Nije podržano'],
 };
 
 function setNotice(name, title, text, spinning = false) {
@@ -175,19 +172,16 @@ function onStatus(s) {
     show($('#main'), false);
     closeBoost();
     setNotice('record', 'DJ trenutno ne nastupa', 'Stranica će se sama uključiti kad krene svirka.');
-  } else if (s === 'unsupported') {
-    show($('#main'), false);
-    setNotice('alert', 'Pregledač nije podržan', 'Otvori link u Chrome-u ili Safari-ju.');
   } else if (s === 'connected') {
     if (everState) show($('#notice'), false);
   } else if (!everState) {
-    if (s === 'unreachable') setNotice('wifi-off', 'Ne mogu da se povežem', 'Probaj preko WiFi-ja lokala ili isključi VPN.');
-    else if (s === 'server-down') setNotice('wifi-off', 'Server nije dostupan', 'Pokušavam ponovo.');
+    if (s === 'server-down') setNotice('wifi-off', 'Nema veze', 'Proveri internet na telefonu. Pokušavam ponovo.');
+    else if (s === 'dj-away') setNotice('record', 'DJ panel nije na vezi', 'Lista se pojavljuje čim se DJ vrati.');
     else setNotice('record', 'Povezivanje…', '', true);
   } else {
     if (s === 'reconnecting') bannerText = 'Veza prekinuta, pokušavam ponovo…';
-    else if (s === 'unreachable') bannerText = 'Nema veze. Probaj preko WiFi-ja lokala ili isključi VPN.';
-    else if (s === 'server-down') bannerText = 'Server nije dostupan. Pokušavam ponovo…';
+    else if (s === 'dj-away') bannerText = 'DJ panel trenutno nije na vezi. Predlozi rade čim se vrati.';
+    else if (s === 'server-down') bannerText = 'Nema veze. Pokušavam ponovo…';
     else if (s === 'connecting') bannerText = 'Povezivanje…';
   }
   banner.textContent = bannerText;
@@ -202,17 +196,24 @@ function onStatus(s) {
 
 function onMessage(d) {
   if (!d || typeof d !== 'object') return;
+  if (d.t === 'me') {
+    if (d.me && typeof d.me === 'object') {
+      me = d.me;
+      if (pub && pub.on) renderAll();
+    }
+    return;
+  }
   if (d.t === 'state') {
     if (typeof d.seq === 'number') {
-      if (d.seq <= lastSeq) return; // stariji paket
+      if (d.seq < lastSeq) return; // stariji paket
       lastSeq = d.seq;
     }
     if (!d.s || typeof d.s !== 'object' || !Array.isArray(d.s.q)) return;
+    // Lično stanje se menja samo uz moje zahteve, pa još sadrži pesmu koju je DJ upravo pustio.
     const prevMe = me;
     const prevNp = pub && pub.np ? pub.np.i : null;
     const hadState = everState;
     pub = d.s;
-    if (d.me && typeof d.me === 'object') me = d.me;
     for (const [id, o] of Array.from(optimistic)) {
       if (o.settled || !pub.q.some((x) => x.i === id)) optimistic.delete(id);
     }
@@ -337,7 +338,8 @@ let voteToken = 0;
 
 async function castVote(id, on) {
   voteToken += 1;
-  const mark = { on, settled: false, token: voteToken };
+  const cur = pub && pub.q.find((x) => x.i === id);
+  const mark = { on, settled: false, token: voteToken, base: cur ? cur.v : undefined };
   optimistic.set(id, mark);
   buzz(12);
   renderAll();
@@ -549,7 +551,7 @@ function setupTable() {
   sel.addEventListener('change', () => {
     table = parseTable(sel.value);
     store.set('djz_table', table);
-    if (net) net.send({ t: 'hello', role: 'guest', gid, table });
+    if (net && net.connected) net.sendHello();
     if (pub) renderAll();
   });
 }
@@ -605,7 +607,6 @@ function wire() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && net) net.wake();
   });
-  window.addEventListener('online', () => net && net.wake());
 }
 
 function init() {
@@ -618,23 +619,13 @@ function init() {
   $('#table-label').textContent = table ? `Sto ${table}` : '';
   setupTable();
   wire();
+  fullscreenOnFirstTap();
   setNotice('record', 'Povezivanje…', '', true);
-  loadPeer().then(
-    () => {
-      net = new ClientNet({
-        hostId,
-        backoff: NET.guestBackoff,
-        hello: () => ({ t: 'hello', role: 'guest', gid, table: table || null }),
-      });
-      net.on('status', onStatus);
-      net.on('message', onMessage);
-      net.on('open', () => {
-        lastSeq = 0;
-      });
-      net.start();
-    },
-    () => showFatal('Ne mogu da učitam aplikaciju', libErrorText()),
-  );
+  net = new ClientNet({ hostId, role: 'guest', table: () => table || null });
+  net.on('status', onStatus);
+  net.on('message', onMessage);
+  net.on('libError', () => showFatal('Ne mogu da učitam aplikaciju', libErrorText()));
+  net.start();
 }
 
 init();
